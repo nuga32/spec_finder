@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """SQLite-реализация репозитория."""
 import sqlite3
+import sqlite_chronicle
 from datetime import datetime
 
 from app.repositories.base import InventoryRepository
@@ -76,6 +77,22 @@ class SQLiteRepository(InventoryRepository):
 
     def init_schema(self) -> None:
         self.conn.executescript(SCHEMA_SQL)
+        self.conn.commit()
+
+        sqlite_chronicle.enable_chronicle(self.conn, 'parts')
+        self.conn.commit()
+
+        self.conn.execute("""
+        CREATE VIEW IF NOT EXISTS v_parts_with_time AS
+        SELECT
+            t.id,
+            t.designation,
+            t.name,
+            datetime(c.__added_ms   / 1000, 'unixepoch') AS created_at,
+            datetime(c.__updated_ms / 1000, 'unixepoch') AS updated_at
+        FROM parts AS t
+        LEFT JOIN _chronicle_parts AS c ON c.id = t.id;
+        """)
         self.conn.commit()
 
     def save_specification(self, spec: Specification) -> int:
