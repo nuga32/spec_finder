@@ -22,3 +22,5 @@ dist/
 *.sqlite3
 *.db
 *.sql
+
+!queries.sql
