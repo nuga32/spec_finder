@@ -81,16 +81,17 @@ class SQLiteRepository(InventoryRepository):
         self.conn.create_function("PYLOWER", 1, lambda s: (s or "").lower())
 
     def init_schema(self) -> None:
-        for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time"):
+        for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time", "v_usage_with_time"):
             self.conn.execute(f"DROP VIEW IF EXISTS {v}")
         self.conn.executescript(TABLES_SQL)
         self.conn.commit()
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(usage)")}
         if "quantity" in cols and "quantity_raw" not in cols:
             self._migrate_v1_to_v2()
-        self.conn.execute("PRAGMA user_version=3")
+        self.conn.execute("PRAGMA user_version=4")
         self.conn.commit()
         sqlite_chronicle.enable_chronicle(self.conn, "parts")
+        sqlite_chronicle.enable_chronicle(self.conn, "usage")
         self.conn.commit()
         self.conn.executescript(VIEWS_SQL)
         self.conn.execute("""
@@ -99,6 +100,14 @@ class SQLiteRepository(InventoryRepository):
             datetime(c.__added_ms/1000,'unixepoch','localtime') AS created_at,
             datetime(c.__updated_ms/1000,'unixepoch','localtime') AS updated_at
         FROM parts AS t LEFT JOIN _chronicle_parts AS c ON c.id=t.id;
+        """)
+        self.conn.execute("""
+        CREATE VIEW IF NOT EXISTS v_usage_with_time AS
+        SELECT t.id, t.parent_designation, t.part_designation, t.part_name,
+               t.section, t.quantity_raw,
+               datetime(c.__added_ms/1000,'unixepoch','localtime') AS created_at,
+               datetime(c.__updated_ms/1000,'unixepoch','localtime') AS updated_at
+        FROM usage AS t LEFT JOIN _chronicle_usage AS c ON c.id=t.id;
         """)
         self.conn.commit()
 
