@@ -20,7 +20,7 @@ class Worker:
         def _runner():
             pythoncom.CoInitialize()
             try:
-                result = task(progress_cb=lambda m: self.q.put(("progress", m)))
+                result = task(lambda m: self.q.put(("progress", m)))
                 self.q.put(("done", result))
             except Exception as e:
                 self.q.put(("error", e, traceback.format_exc()))
