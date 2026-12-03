@@ -64,7 +64,6 @@ def main():
         task_fn = lambda progress_cb: updater.update_folder(folder, progress_cb)
 
     win = ProgressWindow(title=task_title, db_path=db_path)
-    updater.log = win.append_log
     win.append_log(f"Режим: {mode}")
     if mode == "folder":
         win.append_log(f"Папка: {folder}")

@@ -11,6 +11,7 @@ class Updater:
         self.logger = logger
 
     def update_active(self, progress_cb) -> str:
+        self.log = progress_cb or self.log
         reader = KompasReader(progress_cb=self.log)
         reader.connect()
         try:

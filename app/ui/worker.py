@@ -49,3 +49,6 @@ class Worker:
             self.root.after(100, _poll)
 
         self.root.after(100, _poll)
+
+    def log(self, msg):
+        self.q.put(("progress", msg))

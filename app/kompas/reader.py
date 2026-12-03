@@ -4,7 +4,7 @@ import os
 import pythoncom
 from win32com.client import Dispatch, gencache
 
-from app.domain.models import Specification, SpecRow
+from app.domain.models import Specification, SpecRow, norm_name
 import config
 
 
@@ -87,6 +87,8 @@ class KompasReader:
         cn = self._constants.ksSColumnName
         cc = self._constants.ksSColumnCount
 
+        cnote = getattr(self._constants, "ksSColumnNote", 9)
+
         current_section = ""
 
         for obj in self._items(spec_desc.Objects):
@@ -96,6 +98,7 @@ class KompasReader:
 
             d = n = q = ""
             for col in self._items(cols):
+                note = ""
                 ct = getattr(col, "ColumnType", None)
                 txt = self._col_text(col)
                 if ct == cm:
@@ -104,6 +107,8 @@ class KompasReader:
                     n = txt.strip()
                 elif ct == cc:
                     q = txt.strip()
+                elif ct == cnote:
+                    note = txt.strip()
 
             # Заголовок раздела
             if getattr(obj, "ObjectType", 0) == 3 and not d and not q and n:
@@ -114,7 +119,7 @@ class KompasReader:
             if not d and not n:
                 continue
 
-            result.rows.append(SpecRow(d, n, q, current_section))
+            result.rows.append(SpecRow(d, norm_name(n), q, note, current_section))
 
             # Вложенные .spw
             try:
