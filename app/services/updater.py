@@ -33,7 +33,7 @@ class Updater:
         finally:
             reader.disconnect()
 
-    def update_folder(self, folder: str, progress_cb) -> str:
+    def update_folder(self, folder, progress_cb, force=False) -> str:
         if not os.path.isdir(folder):
             raise RuntimeError(f"Папка не найдена: {folder}")
 
@@ -51,10 +51,11 @@ class Updater:
             total_rows = 0
             total_files = 0
             for fp in files:
+                mt = os.path.getmtime(fp) if os.path.isfile(fp) else None
+                known = self.repo.get_spec_mtime(fp)
+                if not force and known is not None and mt is not None and mt <= known:
+                    self.log(f"⏭ без изменений: {os.path.basename(fp)}"); continue
                 rows = self._process_one(fp, reader, processed, "folder")
-                if rows > 0:
-                    total_files += 1
-                total_rows += rows
 
             return f"Обработано файлов: {total_files}/{len(files)}, позиций: {total_rows}"
         finally:
@@ -85,4 +86,5 @@ class Updater:
             self.log(f"❌ {os.path.basename(path)}: {e}")
             self.logger.exception(f"Ошибка обработки {path}")
             self.repo.log_sync(path, mode, 0, f"error: {e}")
+            self.repo.upsert_spec(path, spec.parent_designation, os.path.getmtime(path), n, "ok")
             return 0
