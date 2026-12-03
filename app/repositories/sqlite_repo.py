@@ -88,8 +88,8 @@ class SQLiteRepository(InventoryRepository):
             t.id,
             t.designation,
             t.name,
-            datetime(c.__added_ms   / 1000, 'unixepoch') AS created_at,
-            datetime(c.__updated_ms / 1000, 'unixepoch') AS updated_at
+            datetime(c.__added_ms   / 1000, 'unixepoch', 'localtime') AS created_at,
+            datetime(c.__updated_ms / 1000, 'unixepoch', 'localtime') AS updated_at
         FROM parts AS t
         LEFT JOIN _chronicle_parts AS c ON c.id = t.id;
         """)
