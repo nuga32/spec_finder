@@ -4,10 +4,15 @@ import os
 from app.kompas.reader import KompasReader
 
 class Updater:
-    def __init__(self, repo, log_cb, logger):
+    def __init__(self, repo, log_cb, logger, cancel_event=None, bar_cb=None):
         self.repo = repo
         self.log = log_cb
         self.logger = logger
+        self.cancel = cancel_event
+        self.bar = bar_cb or (lambda c, t: None)
+
+    def _cancelled(self):
+        return self.cancel is not None and self.cancel.is_set()
 
     def update_active(self, progress_cb) -> str:
         reader = KompasReader(progress_cb=self.log)
@@ -22,6 +27,8 @@ class Updater:
             processed = {os.path.normcase(os.path.abspath(spec.source_file))}
             total = n
             for child in spec.nested_files:
+                if self._cancelled():
+                    break
                 total += self._process_one(child, reader, processed, "active")
             return f"Обновлено: {spec.parent_designation}. Всего позиций: {total}"
         except Exception as e:
@@ -42,22 +49,36 @@ class Updater:
                 for f in fns:
                     if f.lower().endswith(".spw"):
                         files.append(os.path.join(dp, f))
-            self.log(f"Найдено .spw: {len(files)}")
-            processed = set(); total_rows = 0; total_files = 0; skipped = 0
+            total = len(files)
+            self.log(f"Найдено .spw: {total}")
+            self.bar(0, total)
+            processed = set(); total_rows = 0; total_files = 0; skipped = 0; done = 0
+            cancelled = False
             for fp in files:
+                if self._cancelled():
+                    cancelled = True
+                    break
                 mt = os.path.getmtime(fp) if os.path.isfile(fp) else None
                 known = self.repo.get_spec_mtime(fp)
                 if not force and known is not None and mt is not None and mt <= known:
-                    skipped += 1; continue
-                rows = self._process_one(fp, reader, processed, "folder")
-                if rows > 0: total_files += 1
-                total_rows += rows
-            return (f"Обработано файлов: {total_files}/{len(files)}, "
+                    skipped += 1
+                else:
+                    rows = self._process_one(fp, reader, processed, "folder")
+                    if rows > 0: total_files += 1
+                    total_rows += rows
+                done += 1
+                self.bar(done, total)
+            if cancelled:
+                return (f"Отменено пользователем: {done} из {total}, "
+                        f"пропущено {skipped}, позиций {total_rows}")
+            return (f"Обработано файлов: {total_files}/{total}, "
                     f"пропущено без изменений: {skipped}, позиций: {total_rows}")
         finally:
             reader.disconnect()
 
     def _process_one(self, path, reader, processed, mode) -> int:
+        if self._cancelled():
+            return 0
         key = os.path.normcase(os.path.abspath(path))
         if key in processed:
             return 0
@@ -74,6 +95,8 @@ class Updater:
             self.repo.upsert_spec(path, spec.parent_designation, os.path.getmtime(path), n, "ok")
             total = n
             for child in spec.nested_files:
+                if self._cancelled():
+                    break
                 total += self._process_one(child, reader, processed, mode)
             return total
         except Exception as e:

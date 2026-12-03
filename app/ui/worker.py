@@ -5,18 +5,18 @@ import threading
 import traceback
 import pythoncom
 
-
 class Worker:
     def __init__(self, root_widget):
         self.root = root_widget
         self.q = queue.Queue()
 
+    def log(self, msg):
+        self.q.put(("progress", msg))
+
+    def bar(self, current, total):
+        self.q.put(("bar", current, total))
+
     def run(self, task, on_finish, window):
-        """
-        task: callable(progress_cb) -> str
-        on_finish: callable(success: bool, message: str)
-        window: объект с методом append_log(str)
-        """
         def _runner():
             pythoncom.CoInitialize()
             try:
@@ -35,6 +35,9 @@ class Worker:
                     msg = self.q.get_nowait()
                     if msg[0] == "progress":
                         window.append_log(msg[1])
+                    elif msg[0] == "bar":
+                        if hasattr(window, "set_progress"):
+                            window.set_progress(msg[1], msg[2])
                     elif msg[0] == "done":
                         on_finish(True, msg[1])
                         return
@@ -49,6 +52,3 @@ class Worker:
             self.root.after(100, _poll)
 
         self.root.after(100, _poll)
-
-    def log(self, msg):
-        self.q.put(("progress", msg))

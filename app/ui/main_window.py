@@ -2,6 +2,7 @@
 """Главное окно: поиск, где используется, открытие .cdw и папки в Total Commander."""
 import os
 import subprocess
+import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -11,22 +12,49 @@ from app.ui.settings import load_settings, save_settings
 
 
 class SyncDialog(tk.Toplevel):
-    def __init__(self, master, title):
+    def __init__(self, master, title, cancel_event):
         super().__init__(master)
-        self.title(title); self.geometry("780x440")
-        self.progress = ttk.Progressbar(self, mode="indeterminate")
-        self.progress.pack(fill="x", padx=10, pady=8); self.progress.start(12)
+        self.title(title); self.geometry("780x460")
+        self.cancel_event = cancel_event
+        top = ttk.Frame(self); top.pack(fill="x", padx=10, pady=8)
+        self.progress = ttk.Progressbar(top, mode="determinate", maximum=1, value=0)
+        self.progress.pack(side="left", fill="x", expand=True)
+        self.plabel = ttk.Label(top, text="0 / 0", width=14, anchor="e")
+        self.plabel.pack(side="left", padx=6)
         self.log = tk.Text(self, wrap="word", state="disabled", font=("Consolas", 9))
         self.log.pack(fill="both", expand=True, padx=10, pady=4)
-        self.close_btn = ttk.Button(self, text="Закрыть", state="disabled", command=self.destroy)
-        self.close_btn.pack(pady=6)
+        btns = ttk.Frame(self); btns.pack(pady=6)
+        self.cancel_btn = ttk.Button(btns, text="Отмена", command=self._cancel)
+        self.cancel_btn.pack(side="left", padx=4)
+        self.close_btn = ttk.Button(btns, text="Закрыть", state="disabled", command=self.destroy)
+        self.close_btn.pack(side="left", padx=4)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _cancel(self):
+        self.cancel_event.set()
+        self.cancel_btn.configure(state="disabled")
+        self.append_log("⏹ Отмена… текущий файл будет дочитан")
+
+    def _on_close(self):
+        if str(self.close_btn["state"]) == "disabled":
+            self.withdraw()
+        else:
+            self.destroy()
+
+    def set_progress(self, current, total):
+        self.progress.configure(maximum=max(total, 1), value=current)
+        self.plabel.configure(text=f"{current} / {total}")
+
     def append_log(self, m):
         self.log.configure(state="normal"); self.log.insert("end", m + "\n")
         self.log.see("end"); self.log.configure(state="disabled")
+
     def finish(self, ok, msg):
-        self.progress.stop(); self.append_log("")
+        self.cancel_btn.configure(state="disabled")
+        self.append_log("")
         self.append_log(("✅ " if ok else "❌ ") + msg)
         self.close_btn.configure(state="normal")
+        self.deiconify()
 
 
 class MainWindow(tk.Tk):
@@ -166,9 +194,11 @@ class MainWindow(tk.Tk):
             if not folder: return
         titles = {"check": "Сверка папки (изменённые)", "full": "Полная синхронизация",
                   "active": "Активная спецификация"}
-        dlg = SyncDialog(self, titles[kind])
+        cancel_event = threading.Event()
+        dlg = SyncDialog(self, titles[kind], cancel_event)
         worker = Worker(self)
-        updater = Updater(self.repo, log_cb=worker.log, logger=self.logger)
+        updater = Updater(self.repo, log_cb=worker.log, logger=self.logger,
+                          cancel_event=cancel_event, bar_cb=worker.bar)
         if kind == "active":
             task = lambda cb: updater.update_active(cb)
         elif kind == "check":
