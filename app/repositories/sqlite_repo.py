@@ -174,3 +174,12 @@ class SQLiteRepository(InventoryRepository):
                  rows_count=excluded.rows_count, status=excluded.status""",
             (path, parent, mtime, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), rows, status))
         self.conn.commit()
+        
+    def rebuild(self) -> None:
+        cur = self.conn.cursor()
+        for (n,) in cur.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall():
+            cur.execute(f"DROP VIEW IF EXISTS {n}")
+        for (n,) in cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+            cur.execute(f"DROP TABLE IF EXISTS {n}")
+        self.conn.commit()
+        self.init_schema()

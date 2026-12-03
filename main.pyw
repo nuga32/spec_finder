@@ -44,6 +44,12 @@ def main():
     try:
         repo = SQLiteRepository(db_path)
         repo.init_schema()
+        if "--rebuild" in sys.argv:
+            if messagebox.askyesno("SpecFinder", "Пересоздать базу данных?\nВсе данные будут удалены."):
+                repo.rebuild()
+                logger.info("БД пересоздана по запросу пользователя")
+            else:
+                repo.close(); return
     except Exception as e:
         logger.exception("Не удалось инициализировать БД")
         messagebox.showerror("SpecFinder", f"Ошибка инициализации БД:\n{e}")
