@@ -2,10 +2,10 @@
 """SQLite-реализация репозитория."""
 import sqlite3
 import sqlite_chronicle
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.repositories.base import InventoryRepository
-from app.domain.models import Specification
+from app.domain.models import Specification, aggregate_rows, norm_name
 
 
 SCHEMA_SQL = """
@@ -81,6 +81,7 @@ class SQLiteRepository(InventoryRepository):
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.create_function("PYLOWER", 1, lambda s: (s or "").lower())
 
     def init_schema(self) -> None:
         self.conn.executescript(SCHEMA_SQL)
@@ -174,7 +175,7 @@ class SQLiteRepository(InventoryRepository):
                  rows_count=excluded.rows_count, status=excluded.status""",
             (path, parent, mtime, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), rows, status))
         self.conn.commit()
-        
+
     def rebuild(self) -> None:
         cur = self.conn.cursor()
         for (n,) in cur.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall():
@@ -183,3 +184,29 @@ class SQLiteRepository(InventoryRepository):
             cur.execute(f"DROP TABLE IF EXISTS {n}")
         self.conn.commit()
         self.init_schema()
+
+    def search_parts(self, q, limit=300):
+        q = (q or "").strip().lower()
+        if not q:
+            return []
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return self.conn.execute(
+            """SELECT p.designation, p.name,
+                      (SELECT COUNT(*) FROM usage u
+                       WHERE u.part_designation=p.designation AND u.part_name=p.name) AS cnt
+               FROM parts p
+               WHERE PYLOWER(p.designation) LIKE ? ESCAPE '\\'
+                  OR PYLOWER(p.name) LIKE ? ESCAPE '\\'
+               ORDER BY p.designation, p.name LIMIT ?""",
+            (like, like, limit)).fetchall()
+
+    def get_where_used(self, designation, name):
+        return self.conn.execute(
+            """SELECT parent_designation, section, quantity_raw, quantity_unit, note, source_file
+               FROM usage WHERE part_designation=? AND part_name=?
+               ORDER BY parent_designation, section""", (designation, name)).fetchall()
+
+    def get_spec_documents(self, spec_path):
+        return self.conn.execute(
+            "SELECT doc_path, doc_type FROM spec_documents WHERE spec_path=? ORDER BY doc_type, doc_path",
+            (spec_path,)).fetchall()

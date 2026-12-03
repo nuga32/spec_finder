@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""Главное окно: поиск, где используется, открытие .cdw и папки в Total Commander."""
+import os
+import subprocess
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from app.services.updater import Updater
+from app.ui.worker import Worker
+from app.ui.settings import load_settings, save_settings
+
+
+class SyncDialog(tk.Toplevel):
+    def __init__(self, master, title):
+        super().__init__(master)
+        self.title(title); self.geometry("780x440")
+        self.progress = ttk.Progressbar(self, mode="indeterminate")
+        self.progress.pack(fill="x", padx=10, pady=8); self.progress.start(12)
+        self.log = tk.Text(self, wrap="word", state="disabled", font=("Consolas", 9))
+        self.log.pack(fill="both", expand=True, padx=10, pady=4)
+        self.close_btn = ttk.Button(self, text="Закрыть", state="disabled", command=self.destroy)
+        self.close_btn.pack(pady=6)
+    def append_log(self, m):
+        self.log.configure(state="normal"); self.log.insert("end", m + "\n")
+        self.log.see("end"); self.log.configure(state="disabled")
+    def finish(self, ok, msg):
+        self.progress.stop(); self.append_log("")
+        self.append_log(("✅ " if ok else "❌ ") + msg)
+        self.close_btn.configure(state="normal")
+
+
+class MainWindow(tk.Tk):
+    def __init__(self, repo, logger, db_path):
+        super().__init__()
+        self.repo = repo; self.logger = logger; self.db_path = db_path
+        self.settings = load_settings(); self._busy = False
+        self.title("SpecFinder — поиск деталей по спецификациям")
+        self.geometry("1100x680")
+        self._build(); self._refresh_status()
+
+    def _build(self):
+        bar = ttk.Frame(self); bar.pack(fill="x", padx=8, pady=6)
+        self.btn_check = ttk.Button(bar, text="Сверить папку", command=lambda: self._run_sync("check"))
+        self.btn_full = ttk.Button(bar, text="Полная синхронизация", command=lambda: self._run_sync("full"))
+        self.btn_active = ttk.Button(bar, text="Активная спецификация", command=lambda: self._run_sync("active"))
+        self.btn_rebuild = ttk.Button(bar, text="Пересоздать БД", command=self._rebuild)
+        self.btn_settings = ttk.Button(bar, text="Настройки", command=self._open_settings)
+        for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild, self.btn_settings):
+            b.pack(side="left", padx=3)
+        sf = ttk.Frame(self); sf.pack(fill="x", padx=8, pady=4)
+        ttk.Label(sf, text="Поиск:").pack(side="left")
+        self.search_var = tk.StringVar()
+        e = ttk.Entry(sf, textvariable=self.search_var)
+        e.pack(side="left", fill="x", expand=True, padx=6); e.bind("<Return>", lambda ev: self._search())
+        ttk.Button(sf, text="Найти", command=self._search).pack(side="left")
+        pan = ttk.PanedWindow(self, orient="vertical"); pan.pack(fill="both", expand=True, padx=8, pady=4)
+        top = ttk.Frame(pan); pan.add(top, weight=1)
+        self.parts = ttk.Treeview(top, columns=("des", "name", "cnt"), show="headings", selectmode="browse")
+        for c, t, w in (("des", "Обозначение", 260), ("name", "Наименование", 480), ("cnt", "Использований", 100)):
+            self.parts.heading(c, text=t); self.parts.column(c, width=w, anchor="w")
+        ps = ttk.Scrollbar(top, orient="vertical", command=self.parts.yview)
+        self.parts.configure(yscrollcommand=ps.set)
+        self.parts.pack(side="left", fill="both", expand=True); ps.pack(side="right", fill="y")
+        self.parts.bind("<<TreeviewSelect>>", self._on_part_select)
+        bot = ttk.Frame(pan); pan.add(bot, weight=2)
+        nb = ttk.Notebook(bot); nb.pack(fill="both", expand=True)
+        tab_used = ttk.Frame(nb); nb.add(tab_used, text="Где используется")
+        self.used = ttk.Treeview(tab_used, columns=("parent", "section", "qty", "unit", "note", "file"),
+                                 show="headings", selectmode="browse")
+        for c, t, w in (("parent", "Родитель", 220), ("section", "Раздел", 140), ("qty", "Кол-во", 70),
+                        ("unit", "Ед.", 60), ("note", "Примечание", 140), ("file", "Файл спецификации", 420)):
+            self.used.heading(c, text=t); self.used.column(c, width=w, anchor="w")
+        us = ttk.Scrollbar(tab_used, orient="vertical", command=self.used.yview)
+        self.used.configure(yscrollcommand=us.set)
+        self.used.pack(side="left", fill="both", expand=True); us.pack(side="right", fill="y")
+        self.used.bind("<Double-1>", self._on_used_double)
+        self.used.bind("<<TreeviewSelect>>", self._on_used_select)
+        tab_docs = ttk.Frame(nb); nb.add(tab_docs, text="Чертежи / схемы (.cdw)")
+        self.docs = ttk.Treeview(tab_docs, columns=("path", "type"), show="headings", selectmode="browse")
+        self.docs.heading("path", text="Файл"); self.docs.column("path", width=860, anchor="w")
+        self.docs.heading("type", text="Тип"); self.docs.column("type", width=70, anchor="w")
+        ds = ttk.Scrollbar(tab_docs, orient="vertical", command=self.docs.yview)
+        self.docs.configure(yscrollcommand=ds.set)
+        self.docs.pack(side="left", fill="both", expand=True); ds.pack(side="right", fill="y")
+        self.docs.bind("<Double-1>", self._on_doc_double)
+        dbtn = ttk.Frame(self); dbtn.pack(fill="x", padx=8, pady=2)
+        ttk.Button(dbtn, text="Открыть чертёж", command=self._open_selected_doc).pack(side="left")
+        ttk.Button(dbtn, text="Папка в Total Commander", command=self._open_selected_folder).pack(side="left", padx=6)
+        self.status = ttk.Label(self, text="", anchor="w"); self.status.pack(fill="x", padx=8, pady=4)
+
+    def _refresh_status(self):
+        s = self.repo.get_stats()
+        self.status.configure(text=f"Позиций: {s['usage']}   Спецификаций: {s['parents']}   Деталей: {s['parts']}   БД: {self.db_path}")
+
+    def _search(self):
+        if self._busy: return
+        for i in self.parts.get_children(): self.parts.delete(i)
+        for d, n, cnt in self.repo.search_parts(self.search_var.get(), self.settings.get("search_limit", 300)):
+            self.parts.insert("", "end", values=(d, n, cnt))
+        self.used.delete(*self.used.get_children()); self.docs.delete(*self.docs.get_children())
+
+    def _on_part_select(self, _):
+        sel = self.parts.selection()
+        if not sel: return
+        d, n, _cnt = self.parts.item(sel[0], "values")
+        self.used.delete(*self.used.get_children()); self.docs.delete(*self.docs.get_children())
+        for row in self.repo.get_where_used(d, n):
+            self.used.insert("", "end", values=row)
+
+    def _on_used_select(self, _):
+        sel = self.used.selection()
+        if not sel: return
+        path = self.used.item(sel[0], "values")[5]
+        self.docs.delete(*self.docs.get_children())
+        for p, t in self.repo.get_spec_documents(path):
+            self.docs.insert("", "end", values=(p, t))
+
+    def _on_used_double(self, _):
+        self._open_selected_folder()
+
+    def _on_doc_double(self, _):
+        self._open_selected_doc()
+
+    def _open_selected_folder(self):
+        sel = self.used.selection()
+        if not sel: return
+        self._open_in_tc(self.used.item(sel[0], "values")[5])
+
+    def _open_selected_doc(self):
+        sel = self.docs.selection()
+        if sel:
+            path = self.docs.item(sel[0], "values")[0]
+        else:
+            u = self.used.selection()
+            if not u: return
+            docs = self.repo.get_spec_documents(self.used.item(u[0], "values")[5])
+            cdw = [p for p, t in docs if t == "cdw"]
+            if not cdw:
+                messagebox.showinfo("SpecFinder", "У этой спецификации нет прикреплённых .cdw", parent=self); return
+            path = cdw[0]
+        try: os.startfile(path)
+        except Exception as e: messagebox.showerror("SpecFinder", f"Не удалось открыть файл:\n{e}", parent=self)
+
+    def _open_in_tc(self, path):
+        tc = self.settings.get("tc_path", "")
+        try:
+            if tc and os.path.isfile(tc):
+                subprocess.Popen([tc, "/O", "/T", f"/L={path}"])
+            else:
+                os.startfile(os.path.dirname(path))
+        except Exception as e:
+            messagebox.showerror("SpecFinder", f"Не удалось открыть папку:\n{e}", parent=self)
+
+    def _set_busy(self, busy):
+        self._busy = busy
+        state = "disabled" if busy else "normal"
+        for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild, self.btn_settings):
+            b.configure(state=state)
+
+    def _run_sync(self, kind):
+        if self._busy: return
+        folder = ""
+        if kind in ("check", "full"):
+            folder = self.settings.get("default_folder", "") or filedialog.askdirectory(
+                title="Выберите папку со спецификациями", parent=self)
+            if not folder: return
+        titles = {"check": "Сверка папки (изменённые)", "full": "Полная синхронизация",
+                  "active": "Активная спецификация"}
+        dlg = SyncDialog(self, titles[kind])
+        worker = Worker(self)
+        updater = Updater(self.repo, log_cb=worker.log, logger=self.logger)
+        if kind == "active":
+            task = lambda cb: updater.update_active(cb)
+        elif kind == "check":
+            task = lambda cb: updater.update_folder(folder, cb, force=False)
+        else:
+            task = lambda cb: updater.update_folder(folder, cb, force=True)
+        self._set_busy(True)
+        def on_finish(ok, msg):
+            dlg.finish(ok, msg); self._set_busy(False); self._refresh_status()
+        worker.run(task=task, on_finish=on_finish, window=dlg)
+
+    def _rebuild(self):
+        if self._busy: return
+        if messagebox.askyesno("SpecFinder", "Пересоздать базу данных?\nВсе данные будут удалены.", parent=self):
+            self.repo.rebuild()
+            self.parts.delete(*self.parts.get_children())
+            self.used.delete(*self.used.get_children()); self.docs.delete(*self.docs.get_children())
+            self._refresh_status()
+
+    def _open_settings(self):
+        dlg = tk.Toplevel(self); dlg.title("Настройки"); dlg.geometry("620x180"); dlg.transient(self)
+        ttk.Label(dlg, text="Папка по умолчанию:").grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        fv = tk.StringVar(value=self.settings.get("default_folder", ""))
+        ttk.Entry(dlg, textvariable=fv, width=60).grid(row=0, column=1, padx=4)
+        ttk.Button(dlg, text="…", width=3, command=lambda: fv.set(
+            filedialog.askdirectory(parent=dlg) or fv.get())).grid(row=0, column=2)
+        ttk.Label(dlg, text="Total Commander (exe):").grid(row=1, column=0, sticky="w", padx=8, pady=6)
+        tv = tk.StringVar(value=self.settings.get("tc_path", ""))
+        ttk.Entry(dlg, textvariable=tv, width=60).grid(row=1, column=1, padx=4)
+        ttk.Button(dlg, text="…", width=3, command=lambda: tv.set(
+            filedialog.askopenfilename(parent=dlg, filetypes=[("Total Commander", "TOTALCMD*.EXE"),
+                                                              ("Все файлы", "*.*")]) or tv.get())).grid(row=1, column=2)
+        def save():
+            self.settings["default_folder"] = fv.get().strip()
+            self.settings["tc_path"] = tv.get().strip()
+            save_settings(self.settings); dlg.destroy()
+        ttk.Button(dlg, text="Сохранить", command=save).grid(row=2, column=1, sticky="e", pady=10)
