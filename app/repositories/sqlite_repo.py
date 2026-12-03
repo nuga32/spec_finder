@@ -11,7 +11,7 @@ from app.domain.models import Specification, aggregate_rows, norm_name
 
 log = logging.getLogger("specfinder")
 
-SCHEMA_SQL = """
+TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS parts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     designation TEXT NOT NULL DEFAULT '',
@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS specs (
     file_mtime REAL, synced_at TEXT,
     rows_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT ''
 );
+"""
+
+VIEWS_SQL = """
 CREATE VIEW IF NOT EXISTS v_where_used AS
 SELECT part_designation AS "Обозначение", part_name AS "Наименование",
        parent_designation AS "Родитель", quantity_raw AS "Количество",
@@ -78,9 +81,10 @@ class SQLiteRepository(InventoryRepository):
         self.conn.create_function("PYLOWER", 1, lambda s: (s or "").lower())
 
     def init_schema(self) -> None:
-        for v in ("v_where_used", "v_spec_content", "v_stats"):
+        for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time"):
             self.conn.execute(f"DROP VIEW IF EXISTS {v}")
-        self.conn.executescript(SCHEMA_SQL)
+        self.conn.executescript(TABLES_SQL)
+        self.conn.commit()
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(usage)")}
         if "quantity" in cols and "quantity_raw" not in cols:
             self._migrate_v1_to_v2()
@@ -88,6 +92,7 @@ class SQLiteRepository(InventoryRepository):
         self.conn.commit()
         sqlite_chronicle.enable_chronicle(self.conn, "parts")
         self.conn.commit()
+        self.conn.executescript(VIEWS_SQL)
         self.conn.execute("""
         CREATE VIEW IF NOT EXISTS v_parts_with_time AS
         SELECT t.id, t.designation, t.name,
