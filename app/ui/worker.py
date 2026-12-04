@@ -37,7 +37,7 @@ class Worker:
                         window.append_log(msg[1])
                     elif msg[0] == "bar":
                         if hasattr(window, "set_progress"):
-                            window.set_progress(msg[1], msg[2])
+                            window.set_progress(msg[1], msg[2], msg[3])
                     elif msg[0] == "done":
                         on_finish(True, msg[1])
                         return
@@ -52,3 +52,6 @@ class Worker:
             self.root.after(100, _poll)
 
         self.root.after(100, _poll)
+
+    def bar(self, current, total, nested=0):
+        self.q.put(("bar", current, total, nested))

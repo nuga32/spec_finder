@@ -120,17 +120,20 @@ class KompasReader:
 
             result.rows.append(SpecRow(d, norm_name(n), q, note, current_section))
 
-            # Вложенные .spw
+            # Вложения: .spw (для обхода) и .cdw (для вкладки «Чертежи»)
             try:
                 for att in self._items(getattr(obj, "AttachedDocuments", None)):
-                    p = getattr(att, "Name", "") or ""
-                    if not p.lower().endswith(".spw"):
+                    p = (getattr(att, "Name", "") or "").strip()
+                    if not p:
                         continue
-                    if os.path.isfile(p):
-                        if p not in result.nested_files:
-                            result.nested_files.append(p)
-                    else:
-                        self._progress(f"  ⚠️ Вложенный файл не найден: {p}")
+                    if p not in result.attached_docs:
+                        result.attached_docs.append(p)
+                    if p.lower().endswith(".spw"):
+                        if os.path.isfile(p):
+                            if p not in result.nested_files:
+                                result.nested_files.append(p)
+                        else:
+                            self._progress(f"  ⚠️ Вложенный файл не найден: {p}")
             except Exception:
                 pass
 

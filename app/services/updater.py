@@ -2,6 +2,7 @@
 """Оркестрация: чтение спецификаций через KompasReader и сохранение в репозиторий."""
 import os
 from app.kompas.reader import KompasReader
+from collections import deque
 
 class Updater:
     def __init__(self, repo, log_cb, logger, cancel_event=None, bar_cb=None):
@@ -35,20 +36,24 @@ class Updater:
             return 0, []
 
     def _walk_queue(self, initial, reader, mode, force, top_total=None):
-        """Очередь: вложенные обходятся всегда, но в прогресс не计入 (top_total)."""
-        queue = [(p, True) for p in initial]
+        """Обход в глубину: вложенные обрабатываются сразу за родителем."""
+        queue = deque((p, True) for p in initial)
         seen = set()
         done = 0; nested = 0; rows_total = 0; files_ok = 0; skipped = 0
         cancelled = False
         if top_total is not None:
-            self.bar(0, top_total)
+            self.bar(0, top_total, 0)
         while queue:
             if self._cancelled():
                 cancelled = True
                 break
-            path, is_top = queue.pop(0)
+            path, is_top = queue.popleft()
             key = os.path.normcase(os.path.abspath(path))
             if key in seen:
+                if is_top:
+                    done += 1
+                    if top_total is not None:
+                        self.bar(done, top_total, nested)
                 continue
             seen.add(key)
             mt = os.path.getmtime(path) if os.path.isfile(path) else None
@@ -56,23 +61,23 @@ class Updater:
             unchanged = (not force and known is not None and mt is not None and mt <= known)
             if unchanged:
                 skipped += 1
-                children = self.repo.get_spec_children(path)   # детей проверяем ВСЕГДА
+                children = self.repo.get_spec_children(path)
             else:
                 n, children = self._read_and_save(path, reader, mode)
                 rows_total += n
                 if n > 0:
                     files_ok += 1
-            for ch in children:
+            for ch in reversed(children):          # дети — в голову очереди
                 if os.path.normcase(os.path.abspath(ch)) not in seen:
-                    queue.append((ch, False))
+                    queue.appendleft((ch, False))
             if is_top:
                 done += 1
-                if top_total is not None:
-                    self.bar(done, top_total)
             else:
                 nested += 1
+            if top_total is not None:
+                self.bar(done, top_total, nested)
         return done, files_ok, skipped, rows_total, nested, cancelled
-
+    
     def update_active(self, progress_cb) -> str:
         reader = KompasReader(progress_cb=self.log)
         reader.connect()

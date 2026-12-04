@@ -88,9 +88,12 @@ class SyncDialog(tk.Toplevel):
         else:
             self.destroy()
 
-    def set_progress(self, current, total):
+    def set_progress(self, current, total, nested=0):
         self.progress.configure(maximum=max(total, 1), value=current)
-        self.plabel.configure(text=f"{current} / {total}")
+        txt = f"{current} / {total}"
+        if nested:
+            txt += f"  +{nested} влож."
+        self.plabel.configure(text=txt)
 
     def append_log(self, m):
         self.log.configure(state="normal"); self.log.insert("end", m + "\n")
