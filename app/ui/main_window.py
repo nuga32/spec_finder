@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Главное окно: поиск, где используется, открытие .cdw и папки в Total Commander."""
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -59,6 +60,11 @@ class SyncDialog(tk.Toplevel):
 
 
 class MainWindow(tk.Tk):
+
+    _SCOPE = {"Обозначение + наименование": "both",
+              "Обозначение": "designation",
+              "Наименование": "name"}
+    
     def __init__(self, repo, logger, db_path):
         super().__init__()
         self.repo = repo; self.logger = logger; self.db_path = db_path
@@ -78,17 +84,28 @@ class MainWindow(tk.Tk):
             b.pack(side="left", padx=3)
         ttk.Button(bar, text="Папка БД", command=self._open_db_folder).pack(side="right")
 
-        sf = ttk.Frame(self); sf.pack(fill="x", padx=8, pady=4)
+        sf = ttk.Frame(self); sf.pack(fill="x", padx=8, pady=(4, 0))
         ttk.Label(sf, text="Поиск:").pack(side="left")
         self.search_var = tk.StringVar()
         e = ttk.Entry(sf, textvariable=self.search_var)
         e.pack(side="left", fill="x", expand=True, padx=6)
         e.bind("<Return>", lambda ev: self._search())
         ttk.Button(sf, text="Найти", command=self._search).pack(side="left")
+
+        sopt = ttk.Frame(self); sopt.pack(fill="x", padx=8, pady=(0, 4))
+        ttk.Label(sopt, text="Где:").pack(side="left")
+        self.scope_var = tk.StringVar(value="Обозначение + наименование")
+        cb = ttk.Combobox(sopt, textvariable=self.scope_var, width=22, state="readonly",
+                          values=("Обозначение + наименование", "Обозначение", "Наименование"))
+        cb.pack(side="left", padx=(2, 10))
         self.case_var = tk.BooleanVar(value=False)
         self.word_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(sf, text="Регистр", variable=self.case_var).pack(side="left", padx=6)
-        ttk.Checkbutton(sf, text="Слово целиком", variable=self.word_var).pack(side="left", padx=6)
+        self.regex_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(sopt, text="Регистр", variable=self.case_var).pack(side="left", padx=4)
+        self.word_cb = ttk.Checkbutton(sopt, text="Слово целиком", variable=self.word_var)
+        self.word_cb.pack(side="left", padx=4)
+        ttk.Checkbutton(sopt, text="Регулярное выражение", variable=self.regex_var,
+                        command=self._on_regex_toggle).pack(side="left", padx=4)
 
         pan = ttk.PanedWindow(self, orient="vertical"); pan.pack(fill="both", expand=True, padx=8, pady=4)
 
@@ -125,16 +142,28 @@ class MainWindow(tk.Tk):
 
         self.status = ttk.Label(self, text="", anchor="w"); self.status.pack(fill="x", padx=8, pady=4)
 
+    def _on_regex_toggle(self):
+        self.word_cb.configure(state="disabled" if self.regex_var.get() else "normal")
+
     def _refresh_status(self):
         s = self.repo.get_stats()
         self.status.configure(text=f"Позиций: {s['usage']}   Спецификаций: {s['parents']}   Деталей: {s['parts']}   БД: {self.db_path}")
 
     def _search(self):
         if self._busy: return
+        try:
+            rows = self.repo.search_parts(
+                self.search_var.get(),
+                self.settings.get("search_limit", 300),
+                case_sensitive=self.case_var.get(),
+                whole_word=self.word_var.get(),
+                use_regex=self.regex_var.get(),
+                scope=self._SCOPE.get(self.scope_var.get(), "both"))
+        except re.error as err:
+            messagebox.showerror("SpecFinder", f"Некорректное регулярное выражение:\n{err}", parent=self)
+            return
         for i in self.parts.get_children(): self.parts.delete(i)
-        for d, n, cnt in self.repo.search_parts(self.search_var.get(),
-                                                self.settings.get("search_limit", 300),
-                                                self.case_var.get(), self.word_var.get()):
+        for d, n, cnt in rows:
             self.parts.insert("", "end", values=(d, n, cnt))
         self.used.delete(*self.used.get_children())
         self.docs.delete(*self.docs.get_children())

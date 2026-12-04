@@ -120,16 +120,24 @@ WHERE depth >= 10
          AND INSTR(' → ' || path || ' → ', ' → ' || u2.parent_designation || ' → ') = 0);
 """
 
+
 def _pysearch(text, q, mode):
     if text is None or q is None or q == "":
         return 0
     case_sensitive = bool(mode & 1)
     whole_word = bool(mode & 2)
+    use_regex = bool(mode & 4)
+    if use_regex:
+        try:
+            return 1 if re.search(q, text, 0 if case_sensitive else re.IGNORECASE) else 0
+        except re.error:
+            return 0
     t = text if case_sensitive else text.lower()
     qq = q if case_sensitive else q.lower()
     if whole_word:
         return 1 if re.search(r"(?<!\w)" + re.escape(qq) + r"(?!\w)", t) else 0
     return 1 if qq in t else 0
+
 
 class SQLiteRepository(InventoryRepository):
     def __init__(self, db_path: str):
@@ -269,20 +277,31 @@ class SQLiteRepository(InventoryRepository):
         self.conn.commit()
         self.init_schema()
 
-    def search_parts(self, q, limit=300, case_sensitive=False, whole_word=False):
-        q = (q or "").strip()
+    def search_parts(self, q, limit=300, case_sensitive=False, whole_word=False,
+                     use_regex=False, scope="both"):
+        raw = q or ""
+        q = raw if use_regex else raw.strip()
         if not q:
             return []
-        mode = (1 if case_sensitive else 0) | (2 if whole_word else 0)
+        if use_regex:
+            re.compile(q, 0 if case_sensitive else re.IGNORECASE)  # re.error уйдёт в GUI
+        mode = (1 if case_sensitive else 0) | (2 if whole_word else 0) | (4 if use_regex else 0)
+        if scope == "designation":
+            where, params = "PYSEARCH(p.designation, ?, ?)", (q, mode)
+        elif scope == "name":
+            where, params = "PYSEARCH(p.name, ?, ?)", (q, mode)
+        else:
+            where, params = ("PYSEARCH(p.designation, ?, ?) OR PYSEARCH(p.name, ?, ?)",
+                             (q, mode, q, mode))
         return self.conn.execute(
-            """SELECT p.designation, p.name,
-                      (SELECT COUNT(*) FROM usage u
-                       WHERE u.part_designation=p.designation AND u.part_name=p.name) AS cnt
-               FROM parts p
-               WHERE PYSEARCH(p.designation, ?, ?) OR PYSEARCH(p.name, ?, ?)
-               ORDER BY p.designation, p.name LIMIT ?""",
-            (q, mode, q, mode, limit)).fetchall()
-
+            f"""SELECT p.designation, p.name,
+                       (SELECT COUNT(*) FROM usage u
+                        WHERE u.part_designation=p.designation AND u.part_name=p.name) AS cnt
+                FROM parts p
+                WHERE {where}
+                ORDER BY p.designation, p.name LIMIT ?""",
+            (*params, limit)).fetchall()
+    
     def get_where_used(self, designation, name):
         return self.conn.execute(
             """SELECT parent_designation, section, quantity_raw, quantity_unit, note, source_file
