@@ -148,6 +148,7 @@ class SQLiteRepository(InventoryRepository):
         self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.create_function("PYLOWER", 1, lambda s: (s or "").lower())
         self.conn.create_function("PYSEARCH", 3, _pysearch)
+        self.conn.isolation_level = None
 
     def init_schema(self) -> None:
         for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time",
@@ -183,6 +184,7 @@ class SQLiteRepository(InventoryRepository):
 
     def _migrate_v1_to_v2(self) -> None:
         try:
+            cur.execute("BEGIN")
             cur = self.conn.cursor()
             cur.execute("ALTER TABLE usage RENAME COLUMN quantity TO quantity_raw")
             cur.execute("ALTER TABLE usage ADD COLUMN quantity_value REAL")
@@ -214,9 +216,12 @@ class SQLiteRepository(InventoryRepository):
         except sqlite3.Error:
             self.conn.rollback(); raise
 
-    def save_specification(self, spec: Specification) -> int:
+    def save_specification(self, spec: Specification, mode: str = "folder", mtime=None) -> int:
+        """Атомарная запись ОДНОЙ спецификации целиком: позиции, документы,
+        журнал синхронизации и состояние файла — одна транзакция."""
         try:
             cur = self.conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
             agg = aggregate_rows([(r.designation, r.name, r.quantity_raw, r.note, r.section) for r in spec.rows])
             new_keys, saved = set(), 0
             for d, n, v, u, raw, note, sec, warn in agg:
@@ -241,11 +246,22 @@ class SQLiteRepository(InventoryRepository):
             for p in spec.attached_docs:
                 cur.execute("INSERT OR IGNORE INTO spec_documents (spec_path,doc_path,doc_type) VALUES (?,?,?)",
                             (spec.source_file, p, os.path.splitext(p)[1].lower().lstrip(".")))
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            cur.execute("INSERT INTO sync_log (synced_at,source_file,mode,rows_saved,status) VALUES (?,?,?,?,?)",
+                        (now, spec.source_file, mode, saved, "ok"))
+            cur.execute(
+                """INSERT INTO specs (path,parent_designation,file_mtime,synced_at,rows_count,status)
+                   VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(path) DO UPDATE SET parent_designation=excluded.parent_designation,
+                     file_mtime=excluded.file_mtime, synced_at=excluded.synced_at,
+                     rows_count=excluded.rows_count, status=excluded.status""",
+                (spec.source_file, spec.parent_designation, mtime, now, saved, "ok"))
             self.conn.commit()
             return saved
-        except sqlite3.Error:
-            self.conn.rollback(); raise
-
+        except Exception:
+            self.conn.rollback()
+            raise
+        
     def log_sync(self, source_file, mode, rows, status) -> None:
         try:
             self.conn.execute(

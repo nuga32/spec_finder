@@ -21,10 +21,8 @@ class Updater:
             return 0, []
         try:
             spec = reader.read_specification(path)
-            n = self.repo.save_specification(spec)
+            n = self.repo.save_specification(spec, mode, os.path.getmtime(path))
             self.log(f"✅ {os.path.basename(path)}: {n} позиций")
-            self.repo.log_sync(path, mode, n, "ok")
-            self.repo.upsert_spec(path, spec.parent_designation, os.path.getmtime(path), n, "ok")
             return n, list(spec.nested_files)
         except Exception as e:
             self.log(f"❌ {os.path.basename(path)}: {e}")
@@ -80,10 +78,7 @@ class Updater:
         reader.connect()
         try:
             spec = reader.read_active_specification()
-            n = self.repo.save_specification(spec)
-            self.repo.log_sync(spec.source_file, "active", n, "ok")
-            self.repo.upsert_spec(spec.source_file, spec.parent_designation,
-                                  os.path.getmtime(spec.source_file), n, "ok")
+            n = self.repo.save_specification(spec, "active", os.path.getmtime(spec.source_file))
             self.log(f"✅ [активная] {spec.parent_designation}: {n} позиций")
             self.bar(1, 1)
             done, ok, skipped, rows, nested, cancelled = self._walk_queue(
