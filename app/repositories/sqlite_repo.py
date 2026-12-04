@@ -85,6 +85,38 @@ SELECT (SELECT COUNT(*) FROM usage) AS "Позиций",
        (SELECT COUNT(DISTINCT parent_designation) FROM usage) AS "Спецификаций",
        (SELECT COUNT(*) FROM parts) AS "Деталей",
        (SELECT MAX(synced_at) FROM sync_log WHERE status='ok') AS "Последнее_обновление";
+CREATE VIEW IF NOT EXISTS v_part_hierarchy AS
+WITH RECURSIVE hier(leaf_d, leaf_n, sec, qty, src, parent0, cur, path, depth) AS (
+    SELECT u.part_designation, u.part_name, u.section, u.quantity_raw,
+           u.source_file, u.parent_designation, u.parent_designation,
+           u.parent_designation, 1
+    FROM usage u
+    UNION ALL
+    SELECT h.leaf_d, h.leaf_n, h.sec, h.qty, h.src, h.parent0,
+           u.parent_designation,
+           u.parent_designation || ' → ' || h.path,
+           h.depth + 1
+    FROM hier h
+    JOIN usage u ON u.part_designation = h.cur
+    WHERE h.depth < 10
+      AND INSTR(' → ' || h.path || ' → ', ' → ' || u.parent_designation || ' → ') = 0
+)
+SELECT DISTINCT
+       leaf_d  AS "Обозначение",
+       leaf_n  AS "Наименование",
+       cur     AS "Заказ",
+       path    AS "Иерархия",
+       parent0 AS "Родитель",
+       sec     AS "Раздел",
+       qty     AS "Количество",
+       depth   AS "Уровень",
+       src     AS "Файл_родителя"
+FROM hier
+WHERE depth >= 10
+   OR NOT EXISTS (
+       SELECT 1 FROM usage u2
+       WHERE u2.part_designation = cur
+         AND INSTR(' → ' || path || ' → ', ' → ' || u2.parent_designation || ' → ') = 0);
 """
 
 class SQLiteRepository(InventoryRepository):
@@ -96,7 +128,8 @@ class SQLiteRepository(InventoryRepository):
         self.conn.create_function("PYLOWER", 1, lambda s: (s or "").lower())
 
     def init_schema(self) -> None:
-        for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time", "v_usage_with_time"):
+        for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time",
+            "v_usage_with_time", "v_part_hierarchy"):
             self.conn.execute(f"DROP VIEW IF EXISTS {v}")
         self.conn.executescript(TABLES_SQL)
         self.conn.commit()
@@ -248,6 +281,35 @@ class SQLiteRepository(InventoryRepository):
         return self.conn.execute(
             "SELECT doc_path, doc_type FROM spec_documents WHERE spec_path=? ORDER BY doc_type, doc_path",
             (spec_path,)).fetchall()
+
+    def get_part_hierarchy(self, designation, name):
+        return self.conn.execute("""
+        WITH RECURSIVE hier(leaf_d, leaf_n, sec, qty, src, parent0, cur, path, depth) AS (
+            SELECT u.part_designation, u.part_name, u.section, u.quantity_raw,
+                   u.source_file, u.parent_designation, u.parent_designation,
+                   u.parent_designation, 1
+            FROM usage u
+            WHERE u.part_designation = ?1 AND u.part_name = ?2
+            UNION ALL
+            SELECT h.leaf_d, h.leaf_n, h.sec, h.qty, h.src, h.parent0,
+                   u.parent_designation,
+                   u.parent_designation || ' → ' || h.path, h.depth + 1
+            FROM hier h
+            JOIN usage u ON u.part_designation = h.cur
+            WHERE h.depth < 10
+              AND INSTR(' → ' || h.path || ' → ', ' → ' || u.parent_designation || ' → ') = 0
+        )
+        SELECT DISTINCT cur AS "Заказ", path AS "Иерархия", parent0 AS "Родитель",
+               sec AS "Раздел", qty AS "Количество", depth AS "Уровень",
+               src AS "Файл_родителя"
+        FROM hier
+        WHERE depth >= 10
+           OR NOT EXISTS (
+               SELECT 1 FROM usage u2
+               WHERE u2.part_designation = cur
+                 AND INSTR(' → ' || path || ' → ', ' → ' || u2.parent_designation || ' → ') = 0)
+        ORDER BY "Уровень", "Заказ"
+        """, (designation, name)).fetchall()
 
     def get_stats(self) -> dict:
         cur = self.conn.cursor()

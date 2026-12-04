@@ -105,6 +105,20 @@ class MainWindow(tk.Tk):
         self.used.pack(side="left", fill="both", expand=True); us.pack(side="right", fill="y")
         self.used.bind("<Double-1>", self._on_used_double)
         self.used.bind("<<TreeviewSelect>>", self._on_used_select)
+        tab_hier = ttk.Frame(nb); nb.add(tab_hier, text="Иерархия до заказа")
+        self.hier = ttk.Treeview(tab_hier,
+            columns=("order", "path", "parent", "sec", "qty", "lvl", "file"),
+            show="headings", selectmode="browse")
+        for c, t, w in (("order", "Заказ", 220),
+                        ("path", "Иерархия (заказ → … → родитель)", 420),
+                        ("parent", "Родитель", 200), ("sec", "Раздел", 120),
+                        ("qty", "Кол-во", 70), ("lvl", "Уровень", 70),
+                        ("file", "Файл родителя", 380)):
+            self.hier.heading(c, text=t); self.hier.column(c, width=w, anchor="w")
+        hs = ttk.Scrollbar(tab_hier, orient="vertical", command=self.hier.yview)
+        self.hier.configure(yscrollcommand=hs.set)
+        self.hier.pack(side="left", fill="both", expand=True); hs.pack(side="right", fill="y")
+        self.hier.bind("<Double-1>", self._on_hier_double)
         tab_docs = ttk.Frame(nb); nb.add(tab_docs, text="Чертежи / схемы (.cdw)")
         self.docs = ttk.Treeview(tab_docs, columns=("path", "type"), show="headings", selectmode="browse")
         self.docs.heading("path", text="Файл"); self.docs.column("path", width=860, anchor="w")
@@ -127,8 +141,15 @@ class MainWindow(tk.Tk):
         for i in self.parts.get_children(): self.parts.delete(i)
         for d, n, cnt in self.repo.search_parts(self.search_var.get(), self.settings.get("search_limit", 300)):
             self.parts.insert("", "end", values=(d, n, cnt))
-        self.used.delete(*self.used.get_children()); self.docs.delete(*self.docs.get_children())
+        self.used.delete(*self.used.get_children())
+        self.docs.delete(*self.docs.get_children())
+        self.hier.delete(*self.hier.get_children())
 
+    def _on_hier_double(self, _):
+        sel = self.hier.selection()
+        if sel:
+            self._open_in_tc(self.hier.item(sel[0], "values")[6])
+            
     def _on_part_select(self, _):
         sel = self.parts.selection()
         if not sel: return
@@ -136,6 +157,9 @@ class MainWindow(tk.Tk):
         self.used.delete(*self.used.get_children()); self.docs.delete(*self.docs.get_children())
         for row in self.repo.get_where_used(d, n):
             self.used.insert("", "end", values=row)
+        self.hier.delete(*self.hier.get_children())
+        for row in self.repo.get_part_hierarchy(d, n):
+            self.hier.insert("", "end", values=row)
 
     def _on_used_select(self, _):
         sel = self.used.selection()
@@ -192,7 +216,7 @@ class MainWindow(tk.Tk):
                 subprocess.Popen(["xdg-open", folder])
         except Exception as e:
             messagebox.showerror("SpecFinder", f"Не удалось открыть папку:\n{e}", parent=self)
-            
+
     def _set_busy(self, busy):
         self._busy = busy
         state = "disabled" if busy else "normal"

@@ -63,8 +63,16 @@ SELECT * FROM sync_log
 WHERE status LIKE 'error%'
 ORDER BY synced_at DESC;
 
+
 -- 11. Недавно появившиеся/изменённые позиции
 SELECT * FROM v_usage_with_time ORDER BY updated_at DESC LIMIT 100;
+
+
 -- 12. История удалённых позиций
 SELECT id, datetime(__updated_ms/1000,'unixepoch','localtime') AS removed_at
 FROM _chronicle_usage WHERE __deleted = 1 ORDER BY __updated_ms DESC;
+
+
+-- 13. Иерархия для детали: от детали до заказа
+SELECT * FROM v_part_hierarchy
+WHERE "Обозначение" = 'ПНЕВМО.700000.000-228';
