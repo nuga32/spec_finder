@@ -61,10 +61,25 @@ SELECT part_designation AS "Обозначение", part_name AS "Наимен�
        note AS "Примечание", section AS "Раздел", source_file AS "Файл"
 FROM usage ORDER BY part_designation, parent_designation;
 CREATE VIEW IF NOT EXISTS v_spec_content AS
-SELECT parent_designation AS "Родитель", section AS "Раздел",
-       part_designation AS "Обозначение", part_name AS "Наименование",
-       quantity_raw AS "Количество", note AS "Примечание"
-FROM usage ORDER BY parent_designation, section, part_designation;
+SELECT parent_designation AS "Родитель",
+       section          AS "Раздел",
+       part_designation AS "Обозначение",
+       part_name        AS "Наименование",
+       quantity_raw     AS "Количество",
+       note             AS "Примечание"
+FROM usage
+ORDER BY parent_designation,
+         CASE section
+             WHEN 'Документация'       THEN 1
+             WHEN 'Сборочные единицы'  THEN 2
+             WHEN 'Детали'             THEN 3
+             WHEN 'Стандартные изделия' THEN 4
+             WHEN 'Прочие изделия'     THEN 5
+             WHEN 'Комплекты'          THEN 6
+             WHEN 'Материалы'          THEN 7
+             ELSE 8
+         END,
+         part_designation, part_name;
 CREATE VIEW IF NOT EXISTS v_stats AS
 SELECT (SELECT COUNT(*) FROM usage) AS "Позиций",
        (SELECT COUNT(DISTINCT parent_designation) FROM usage) AS "Спецификаций",
