@@ -79,6 +79,8 @@ def main():
         win.mainloop()
         try: repo.close()
         except Exception: pass
+        try: win.ro_repo.close()
+        except Exception: pass
     logger.info("=== SpecFinder завершён ===")
 
 if __name__ == "__main__":

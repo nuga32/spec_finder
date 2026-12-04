@@ -8,6 +8,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.updater import Updater
 from app.ui.worker import Worker
 from app.ui.settings import load_settings, save_settings
@@ -69,6 +70,7 @@ class MainWindow(tk.Tk):
         super().__init__()
         self.repo = repo; self.logger = logger; self.db_path = db_path
         self.settings = load_settings(); self._busy = False
+        self.ro_repo = SQLiteRepository(db_path)   # отдельное соединение только для чтения (WAL)
         self.title("SpecFinder — поиск деталей по спецификациям")
         self.geometry("1100x680")
         self._build(); self._refresh_status()
@@ -111,7 +113,8 @@ class MainWindow(tk.Tk):
 
         top = ttk.Frame(pan); pan.add(top, weight=1)
         self.parts = self._make_tree(top, (
-            ("des", "Обозначение", 260), ("name", "Наименование", 480), ("cnt", "Использований", 100)))
+            ("num", "№", 40), ("des", "Обозначение", 260),
+            ("name", "Наименование", 480), ("cnt", "Использований", 100)))
         self.parts.bind("<<TreeviewSelect>>", self._on_part_select)
 
         bot = ttk.Frame(pan); pan.add(bot, weight=2)
@@ -119,21 +122,22 @@ class MainWindow(tk.Tk):
 
         tab_used = ttk.Frame(nb); nb.add(tab_used, text="Где используется")
         self.used = self._make_tree(tab_used, (
-            ("parent", "Родитель", 220), ("section", "Раздел", 140), ("qty", "Кол-во", 70),
-            ("unit", "Ед.", 60), ("note", "Примечание", 140), ("file", "Файл спецификации", 420)))
+            ("num", "№", 40), ("parent", "Родитель", 220), ("section", "Раздел", 140),
+            ("qty", "Кол-во", 70), ("unit", "Ед.", 60), ("note", "Примечание", 140),
+            ("file", "Файл спецификации", 420)))
         self.used.bind("<Double-1>", self._on_used_double)
         self.used.bind("<<TreeviewSelect>>", self._on_used_select)
 
         tab_hier = ttk.Frame(nb); nb.add(tab_hier, text="Иерархия до заказа")
         self.hier = self._make_tree(tab_hier, (
-            ("order", "Заказ", 220), ("path", "Иерархия (заказ → … → родитель)", 420),
-            ("parent", "Родитель", 200), ("sec", "Раздел", 120),
-            ("qty", "Кол-во", 70), ("lvl", "Уровень", 70), ("file", "Файл родителя", 380)))
+            ("num", "№", 40), ("order", "Заказ", 220), ("path", "Иерархия (заказ → … → родитель)", 420),
+            ("parent", "Родитель", 200), ("sec", "Раздел", 120), ("qty", "Кол-во", 70),
+            ("lvl", "Уровень", 70), ("file", "Файл родителя", 380)))
         self.hier.bind("<Double-1>", self._on_hier_double)
 
         tab_docs = ttk.Frame(nb); nb.add(tab_docs, text="Чертежи / схемы (.cdw)")
         self.docs = self._make_tree(tab_docs, (
-            ("path", "Файл", 860), ("type", "Тип", 70)))
+            ("num", "№", 40), ("path", "Файл", 860), ("type", "Тип", 70)))
         self.docs.bind("<Double-1>", self._on_doc_double)
 
         dbtn = ttk.Frame(self); dbtn.pack(fill="x", padx=8, pady=2)
@@ -146,13 +150,12 @@ class MainWindow(tk.Tk):
         self.word_cb.configure(state="disabled" if self.regex_var.get() else "normal")
 
     def _refresh_status(self):
-        s = self.repo.get_stats()
+        s = self.ro_repo.get_stats()
         self.status.configure(text=f"Позиций: {s['usage']}   Спецификаций: {s['parents']}   Деталей: {s['parts']}   БД: {self.db_path}")
 
     def _search(self):
-        if self._busy: return
         try:
-            rows = self.repo.search_parts(
+            rows = self.ro_repo.search_parts(
                 self.search_var.get(),
                 self.settings.get("search_limit", 300),
                 case_sensitive=self.case_var.get(),
@@ -162,62 +165,63 @@ class MainWindow(tk.Tk):
         except re.error as err:
             messagebox.showerror("SpecFinder", f"Некорректное регулярное выражение:\n{err}", parent=self)
             return
-        for i in self.parts.get_children(): self.parts.delete(i)
-        for d, n, cnt in rows:
-            self.parts.insert("", "end", values=(d, n, cnt))
+        self.parts.delete(*self.parts.get_children())
+        for i, (d, n, cnt) in enumerate(rows, 1):
+            self.parts.insert("", "end", values=(i, d, n, cnt))
         self.used.delete(*self.used.get_children())
         self.docs.delete(*self.docs.get_children())
         self.hier.delete(*self.hier.get_children())
 
-    def _on_hier_double(self, _):
-        sel = self.hier.selection()
-        if sel:
-            self._open_in_tc(self.hier.item(sel[0], "values")[6])
-            
     def _on_part_select(self, _):
         sel = self.parts.selection()
         if not sel: return
-        d, n, _cnt = self.parts.item(sel[0], "values")
+        _num, d, n, _cnt = self.parts.item(sel[0], "values")
         self.used.delete(*self.used.get_children()); self.docs.delete(*self.docs.get_children())
-        for row in self.repo.get_where_used(d, n):
-            self.used.insert("", "end", values=row)
+        for i, row in enumerate(self.ro_repo.get_where_used(d, n), 1):
+            self.used.insert("", "end", values=(i, *row))
         self.hier.delete(*self.hier.get_children())
-        for row in self.repo.get_part_hierarchy(d, n):
-            self.hier.insert("", "end", values=row)
+        for i, row in enumerate(self.ro_repo.get_part_hierarchy(d, n), 1):
+            self.hier.insert("", "end", values=(i, *row))
 
     def _on_used_select(self, _):
         sel = self.used.selection()
         if not sel: return
-        path = self.used.item(sel[0], "values")[5]
+        path = self.used.item(sel[0], "values")[self.used["columns"].index("file")]
         self.docs.delete(*self.docs.get_children())
-        for p, t in self.repo.get_spec_documents(path):
-            self.docs.insert("", "end", values=(p, t))
+        for i, (p, t) in enumerate(self.ro_repo.get_spec_documents(path), 1):
+            self.docs.insert("", "end", values=(i, p, t))
 
-    def _on_used_double(self, _):
-        self._open_selected_folder()
-
-    def _on_doc_double(self, _):
-        self._open_selected_doc()
+    def _on_hier_double(self, _):
+        sel = self.hier.selection()
+        if sel:
+            self._open_in_tc(self.hier.item(sel[0], "values")[self.hier["columns"].index("file")])
 
     def _open_selected_folder(self):
         sel = self.used.selection()
         if not sel: return
-        self._open_in_tc(self.used.item(sel[0], "values")[5])
+        self._open_in_tc(self.used.item(sel[0], "values")[self.used["columns"].index("file")])
 
     def _open_selected_doc(self):
         sel = self.docs.selection()
         if sel:
-            path = self.docs.item(sel[0], "values")[0]
+            path = self.docs.item(sel[0], "values")[self.docs["columns"].index("path")]
         else:
             u = self.used.selection()
             if not u: return
-            docs = self.repo.get_spec_documents(self.used.item(u[0], "values")[5])
+            docs = self.ro_repo.get_spec_documents(
+                self.used.item(u[0], "values")[self.used["columns"].index("file")])
             cdw = [p for p, t in docs if t == "cdw"]
             if not cdw:
                 messagebox.showinfo("SpecFinder", "У этой спецификации нет прикреплённых .cdw", parent=self); return
             path = cdw[0]
         try: os.startfile(path)
         except Exception as e: messagebox.showerror("SpecFinder", f"Не удалось открыть файл:\n{e}", parent=self)
+
+    def _on_used_double(self, _):
+        self._open_selected_folder()
+
+    def _on_doc_double(self, _):
+        self._open_selected_doc()
 
     def _open_in_tc(self, path):
         tc = self.settings.get("tc_path", "")

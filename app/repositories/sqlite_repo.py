@@ -145,6 +145,7 @@ class SQLiteRepository(InventoryRepository):
         self.conn = sqlite3.connect(db_path, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.execute("PRAGMA busy_timeout=5000")
         self.conn.create_function("PYLOWER", 1, lambda s: (s or "").lower())
         self.conn.create_function("PYSEARCH", 3, _pysearch)
 
