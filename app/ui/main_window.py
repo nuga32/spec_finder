@@ -89,9 +89,11 @@ class MainWindow(tk.Tk):
         sf = ttk.Frame(self); sf.pack(fill="x", padx=8, pady=(4, 0))
         ttk.Label(sf, text="Поиск:").pack(side="left")
         self.search_var = tk.StringVar()
-        e = ttk.Entry(sf, textvariable=self.search_var)
-        e.pack(side="left", fill="x", expand=True, padx=6)
-        e.bind("<Return>", lambda ev: self._search())
+        self.search_box = ttk.Combobox(sf, textvariable=self.search_var,
+                                       values=self.settings.get("search_history", []))
+        self.search_box.pack(side="left", fill="x", expand=True, padx=6)
+        self.search_box.bind("<Return>", lambda ev: self._search())
+        self.search_box.bind("<<ComboboxSelected>>", lambda ev: self._search())
         ttk.Button(sf, text="Найти", command=self._search).pack(side="left")
 
         sopt = ttk.Frame(self); sopt.pack(fill="x", padx=8, pady=(0, 4))
@@ -165,6 +167,9 @@ class MainWindow(tk.Tk):
         except re.error as err:
             messagebox.showerror("SpecFinder", f"Некорректное регулярное выражение:\n{err}", parent=self)
             return
+        q = self.search_var.get()
+        if q.strip():
+            self._add_history(q)
         self.parts.delete(*self.parts.get_children())
         for i, (d, n, cnt) in enumerate(rows, 1):
             self.parts.insert("", "end", values=(i, d, n, cnt))
@@ -318,3 +323,11 @@ class MainWindow(tk.Tk):
             self.settings["tc_path"] = tv.get().strip()
             save_settings(self.settings); dlg.destroy()
         ttk.Button(dlg, text="Сохранить", command=save).grid(row=2, column=1, sticky="e", pady=10)
+
+    def _add_history(self, q):
+        hist = [h for h in self.settings.get("search_history", []) if h != q]
+        hist.insert(0, q)
+        hist = hist[:5]
+        self.settings["search_history"] = hist
+        self.search_box.configure(values=hist)
+        save_settings(self.settings)
