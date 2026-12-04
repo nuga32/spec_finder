@@ -2,6 +2,7 @@
 """Главное окно: поиск, где используется, открытие .cdw и папки в Total Commander."""
 import os
 import subprocess
+import sys
 import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -73,6 +74,7 @@ class MainWindow(tk.Tk):
         self.btn_active = ttk.Button(bar, text="Активная спецификация", command=lambda: self._run_sync("active"))
         self.btn_rebuild = ttk.Button(bar, text="Пересоздать БД", command=self._rebuild)
         self.btn_settings = ttk.Button(bar, text="Настройки", command=self._open_settings)
+        ttk.Button(bar, text="Папка БД", command=self._open_db_folder).pack(side="right")
         for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild, self.btn_settings):
             b.pack(side="left", padx=3)
         sf = ttk.Frame(self); sf.pack(fill="x", padx=8, pady=4)
@@ -179,6 +181,18 @@ class MainWindow(tk.Tk):
         except Exception as e:
             messagebox.showerror("SpecFinder", f"Не удалось открыть папку:\n{e}", parent=self)
 
+    def _open_db_folder(self):
+        folder = os.path.dirname(self.db_path)
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(folder)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception as e:
+            messagebox.showerror("SpecFinder", f"Не удалось открыть папку:\n{e}", parent=self)
+            
     def _set_busy(self, busy):
         self._busy = busy
         state = "disabled" if busy else "normal"
