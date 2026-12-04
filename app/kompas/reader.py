@@ -5,7 +5,6 @@ import pythoncom
 from win32com.client import Dispatch, gencache
 
 from app.domain.models import Specification, SpecRow, norm_name
-import config
 
 
 GUID_API7 = "{69AC2981-37C0-4379-84FD-5DD2F3C0A520}"
