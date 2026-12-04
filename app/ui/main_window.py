@@ -105,15 +105,39 @@ class SyncDialog(tk.Toplevel):
 
 
 class ToolTip:
+    DELAY_MS = 1500
+    enabled = True
+
     def __init__(self, widget, text):
         self.widget = widget
         self.text = text
         self.tip = None
-        widget.bind("<Enter>", self._show, add="+")
-        widget.bind("<Leave>", self._hide, add="+")
+        self._after = None
+        widget.bind("<Enter>", self._on_enter, add="+")
+        widget.bind("<Leave>", self._on_leave, add="+")
 
-    def _show(self, _):
-        if self.tip:
+    def _on_enter(self, _):
+        if not ToolTip.enabled or self.tip or self._after:
+            return
+        self._after = self.widget.after(ToolTip.DELAY_MS, self._show)
+
+    def _on_leave(self, _):
+        if self._after:
+            try:
+                self.widget.after_cancel(self._after)
+            except Exception:
+                pass
+            self._after = None
+        self._hide()
+
+    def _show(self):
+        self._after = None
+        if not ToolTip.enabled:
+            return
+        try:
+            if not self.widget.winfo_exists():
+                return
+        except Exception:
             return
         x = self.widget.winfo_rootx() + 12
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
@@ -124,9 +148,12 @@ class ToolTip:
                  foreground="#000000", relief="solid", borderwidth=1,
                  padx=6, pady=4, wraplength=360).pack()
 
-    def _hide(self, _):
+    def _hide(self):
         if self.tip:
-            self.tip.destroy()
+            try:
+                self.tip.destroy()
+            except Exception:
+                pass
             self.tip = None
 
 
@@ -140,6 +167,7 @@ class MainWindow(tk.Tk):
         super().__init__()
         self.repo = repo; self.logger = logger; self.db_path = db_path
         self.settings = load_settings(); self._busy = False
+        ToolTip.enabled = bool(self.settings.get("tooltips", True))
         self.ro_repo = SQLiteRepository(db_path)   # отдельное соединение только для чтения (WAL)
         self.title("SpecFinder — поиск деталей по спецификациям")
         self.geometry("1100x680")
@@ -237,7 +265,12 @@ class MainWindow(tk.Tk):
         self.word_cb.configure(state="disabled" if self.regex_var.get() else "normal")
 
     def _show_help(self):
+        dlg = getattr(self, "_help_dlg", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.deiconify(); dlg.lift(); dlg.focus_force()
+            return
         dlg = tk.Toplevel(self)
+        self._help_dlg = dlg
         dlg.title("SpecFinder — справка")
         dlg.geometry("780x560")
         txt = tk.Text(dlg, wrap="word", font=("Segoe UI", 10), padx=10, pady=10)
@@ -247,7 +280,6 @@ class MainWindow(tk.Tk):
         txt.configure(state="disabled")
         txt.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        ttk.Button(dlg, text="Закрыть", command=dlg.destroy).pack(pady=6)
 
     def _refresh_status(self):
         s = self.ro_repo.get_stats()
@@ -404,7 +436,12 @@ class MainWindow(tk.Tk):
             self._refresh_status()
 
     def _open_settings(self):
-        dlg = tk.Toplevel(self); dlg.title("Настройки"); dlg.geometry("620x180"); dlg.transient(self)
+        dlg = getattr(self, "_settings_dlg", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.deiconify(); dlg.lift(); dlg.focus_force()
+            return
+        dlg = tk.Toplevel(self); dlg.title("Настройки"); dlg.geometry("620x220"); dlg.transient(self)
+        self._settings_dlg = dlg
         ttk.Label(dlg, text="Папка по умолчанию:").grid(row=0, column=0, sticky="w", padx=8, pady=6)
         fv = tk.StringVar(value=self.settings.get("default_folder", ""))
         ttk.Entry(dlg, textvariable=fv, width=60).grid(row=0, column=1, padx=4)
@@ -416,11 +453,17 @@ class MainWindow(tk.Tk):
         ttk.Button(dlg, text="…", width=3, command=lambda: tv.set(
             filedialog.askopenfilename(parent=dlg, filetypes=[("Total Commander", "TOTALCMD*.EXE"),
                                                               ("Все файлы", "*.*")]) or tv.get())).grid(row=1, column=2)
+        tipv = tk.BooleanVar(value=ToolTip.enabled)
+        ttk.Checkbutton(dlg, text="Показывать подсказки", variable=tipv).grid(
+            row=2, column=0, columnspan=2, sticky="w", padx=8, pady=4)
         def save():
             self.settings["default_folder"] = fv.get().strip()
             self.settings["tc_path"] = tv.get().strip()
-            save_settings(self.settings); dlg.destroy()
-        ttk.Button(dlg, text="Сохранить", command=save).grid(row=2, column=1, sticky="e", pady=10)
+            ToolTip.enabled = bool(tipv.get())
+            self.settings["tooltips"] = ToolTip.enabled
+            save_settings(self.settings)
+            dlg.destroy()
+        ttk.Button(dlg, text="Сохранить", command=save).grid(row=3, column=1, sticky="e", pady=10)
 
     def _add_history(self, q):
         hist = [h for h in self.settings.get("search_history", []) if h != q]
