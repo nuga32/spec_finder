@@ -14,6 +14,60 @@ class Updater:
     def _cancelled(self):
         return self.cancel is not None and self.cancel.is_set()
 
+    def _read_and_save(self, path, reader, mode):
+        """Читает и ПОЛНОСТЬЮ сохраняет одну спецификацию. Возврат (позиций, вложенные)."""
+        if not os.path.isfile(path):
+            self.log(f"❌ Не найден: {path}")
+            return 0, []
+        try:
+            spec = reader.read_specification(path)
+            n = self.repo.save_specification(spec)
+            self.log(f"✅ {os.path.basename(path)}: {n} позиций")
+            self.repo.log_sync(path, mode, n, "ok")
+            self.repo.upsert_spec(path, spec.parent_designation, os.path.getmtime(path), n, "ok")
+            return n, list(spec.nested_files)
+        except Exception as e:
+            self.log(f"❌ {os.path.basename(path)}: {e}")
+            self.logger.exception(f"Ошибка обработки {path}")
+            self.repo.log_sync(path, mode, 0, f"error: {e}")
+            try:
+                self.repo.upsert_spec(path, "", None, 0, f"error: {e}")
+            except Exception:
+                pass
+            return 0, []
+
+    def _walk_queue(self, initial, reader, mode, force):
+        queue = list(initial)
+        seen = set()
+        done = 0; rows_total = 0; files_ok = 0; skipped = 0
+        cancelled = False
+        while queue:
+            if self._cancelled():
+                cancelled = True
+                break
+            path = queue.pop(0)
+            key = os.path.normcase(os.path.abspath(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            mt = os.path.getmtime(path) if os.path.isfile(path) else None
+            known = self.repo.get_spec_mtime(path)
+            unchanged = (not force and known is not None and mt is not None and mt <= known)
+            if unchanged:
+                skipped += 1
+                children = self.repo.get_spec_children(path)   # детей проверяем ВСЕГДА
+            else:
+                n, children = self._read_and_save(path, reader, mode)
+                rows_total += n
+                if n > 0:
+                    files_ok += 1
+            for ch in children:
+                if os.path.normcase(os.path.abspath(ch)) not in seen:
+                    queue.append(ch)
+            done += 1
+            self.bar(done, done + len(queue))
+        return done, files_ok, skipped, rows_total, cancelled
+
     def update_active(self, progress_cb) -> str:
         reader = KompasReader(progress_cb=self.log)
         reader.connect()
@@ -24,13 +78,10 @@ class Updater:
             self.repo.upsert_spec(spec.source_file, spec.parent_designation,
                                   os.path.getmtime(spec.source_file), n, "ok")
             self.log(f"✅ [активная] {spec.parent_designation}: {n} позиций")
-            processed = {os.path.normcase(os.path.abspath(spec.source_file))}
-            total = n
-            for child in spec.nested_files:
-                if self._cancelled():
-                    break
-                total += self._process_one(child, reader, processed, "active")
-            return f"Обновлено: {spec.parent_designation}. Всего позиций: {total}"
+            done, ok, skipped, rows, cancelled = self._walk_queue(
+                spec.nested_files, reader, "active", force=True)
+            suffix = " (отменено)" if cancelled else ""
+            return f"Обновлено: {spec.parent_designation}. Всего позиций: {n + rows}{suffix}"
         except Exception as e:
             self.repo.log_sync("", "active", 0, f"error: {e}")
             self.logger.exception("update_active failed")
@@ -49,62 +100,13 @@ class Updater:
                 for f in fns:
                     if f.lower().endswith(".spw"):
                         files.append(os.path.join(dp, f))
-            total = len(files)
-            self.log(f"Найдено .spw: {total}")
-            self.bar(0, total)
-            processed = set(); total_rows = 0; total_files = 0; skipped = 0; done = 0
-            cancelled = False
-            for fp in files:
-                if self._cancelled():
-                    cancelled = True
-                    break
-                mt = os.path.getmtime(fp) if os.path.isfile(fp) else None
-                known = self.repo.get_spec_mtime(fp)
-                if not force and known is not None and mt is not None and mt <= known:
-                    skipped += 1
-                else:
-                    rows = self._process_one(fp, reader, processed, "folder")
-                    if rows > 0: total_files += 1
-                    total_rows += rows
-                done += 1
-                self.bar(done, total)
+            self.log(f"Найдено .spw в папке: {len(files)}")
+            self.bar(0, len(files))
+            done, ok, skipped, rows, cancelled = self._walk_queue(files, reader, "folder", force)
             if cancelled:
-                return (f"Отменено пользователем: {done} из {total}, "
-                        f"пропущено {skipped}, позиций {total_rows}")
-            return (f"Обработано файлов: {total_files}/{total}, "
-                    f"пропущено без изменений: {skipped}, позиций: {total_rows}")
+                return (f"Отменено пользователем: проверено {done}, "
+                        f"пропущено без изменений {skipped}, позиций {rows}")
+            return (f"Обработано файлов: {ok}, пропущено без изменений: {skipped}, "
+                    f"всего проверено: {done}, позиций: {rows}")
         finally:
             reader.disconnect()
-
-    def _process_one(self, path, reader, processed, mode) -> int:
-        if self._cancelled():
-            return 0
-        key = os.path.normcase(os.path.abspath(path))
-        if key in processed:
-            return 0
-        processed.add(key)
-        if not os.path.isfile(path):
-            self.log(f"❌ Не найден: {path}")
-            return 0
-        n = 0
-        try:
-            spec = reader.read_specification(path)
-            n = self.repo.save_specification(spec)
-            self.log(f"✅ {os.path.basename(path)}: {n} позиций")
-            self.repo.log_sync(path, mode, n, "ok")
-            self.repo.upsert_spec(path, spec.parent_designation, os.path.getmtime(path), n, "ok")
-            total = n
-            for child in spec.nested_files:
-                if self._cancelled():
-                    break
-                total += self._process_one(child, reader, processed, mode)
-            return total
-        except Exception as e:
-            self.log(f"❌ {os.path.basename(path)}: {e}")
-            self.logger.exception(f"Ошибка обработки {path}")
-            self.repo.log_sync(path, mode, 0, f"error: {e}")
-            try:
-                self.repo.upsert_spec(path, "", None, 0, f"error: {e}")
-            except Exception:
-                pass
-            return 0

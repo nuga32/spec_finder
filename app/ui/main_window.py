@@ -171,6 +171,8 @@ class MainWindow(tk.Tk):
         self.ro_repo = SQLiteRepository(db_path)   # отдельное соединение только для чтения (WAL)
         self.title("SpecFinder — поиск деталей по спецификациям")
         self.geometry("1100x680")
+        self._cancel_event = None
+        self.protocol("WM_DELETE_WINDOW", self._on_main_close)
         self._build(); self._refresh_status()
 
     def _build(self):
@@ -412,6 +414,7 @@ class MainWindow(tk.Tk):
         titles = {"check": "Сверка папки (изменённые)", "full": "Полная синхронизация",
                   "active": "Активная спецификация"}
         cancel_event = threading.Event()
+        self._cancel_event = cancel_event
         dlg = SyncDialog(self, titles[kind], cancel_event)
         worker = Worker(self)
         updater = Updater(self.repo, log_cb=worker.log, logger=self.logger,
@@ -435,6 +438,26 @@ class MainWindow(tk.Tk):
             self.used.delete(*self.used.get_children()); self.docs.delete(*self.docs.get_children())
             self._refresh_status()
 
+    def _on_main_close(self):
+        if not self._busy:
+            self.destroy()
+            return
+        if not messagebox.askyesno(
+                "SpecFinder",
+                "Идёт синхронизация.\n\nОтменить её и закрыть программу?\n"
+                "Текущий файл будет дочитан, база останется целостной.",
+                parent=self):
+            return
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        self._wait_and_close()
+
+    def _wait_and_close(self):
+        if self._busy:
+            self.after(200, self._wait_and_close)
+        else:
+            self.destroy()
+            
     def _open_settings(self):
         dlg = getattr(self, "_settings_dlg", None)
         if dlg is not None and dlg.winfo_exists():

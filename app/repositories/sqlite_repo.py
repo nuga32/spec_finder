@@ -278,6 +278,11 @@ class SQLiteRepository(InventoryRepository):
         self.conn.commit()
         self.init_schema()
 
+    def get_spec_children(self, spec_path):
+        return [r[0] for r in self.conn.execute(
+            "SELECT doc_path FROM spec_documents WHERE spec_path=? AND doc_type='spw'",
+            (spec_path,))]
+    
     def search_parts(self, q, limit=300, case_sensitive=False, whole_word=False,
                      use_regex=False, scope="both"):
         raw = q or ""
