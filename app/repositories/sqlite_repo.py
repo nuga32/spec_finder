@@ -29,9 +29,10 @@ CREATE TABLE IF NOT EXISTS usage (
     quantity_unit TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
     section TEXT NOT NULL DEFAULT '',
-    source_file TEXT,
-    UNIQUE(parent_designation, part_designation, part_name, section)
+    source_file TEXT NOT NULL DEFAULT '',
+    UNIQUE(source_file, part_designation, part_name, section)
 );
+CREATE INDEX IF NOT EXISTS idx_usage_source   ON usage(source_file);
 CREATE INDEX IF NOT EXISTS idx_usage_part     ON usage(part_designation);
 CREATE INDEX IF NOT EXISTS idx_usage_partname ON usage(part_name);
 CREATE INDEX IF NOT EXISTS idx_usage_parent   ON usage(parent_designation);
@@ -152,19 +153,20 @@ class SQLiteRepository(InventoryRepository):
 
     def init_schema(self) -> None:
         for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time",
-            "v_usage_with_time", "v_part_hierarchy"):
+                  "v_usage_with_time", "v_part_hierarchy"):
             self.conn.execute(f"DROP VIEW IF EXISTS {v}")
         self.conn.executescript(TABLES_SQL)
-        self.conn.commit()
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(usage)")}
         if "quantity" in cols and "quantity_raw" not in cols:
             self._migrate_v1_to_v2()
-        self.conn.execute("PRAGMA user_version=4")
+        if not self._usage_key_has_source():
+            self._migrate_usage_key()
+        self.conn.execute("PRAGMA user_version=5")
         self.conn.commit()
+        self.conn.executescript(VIEWS_SQL)
         sqlite_chronicle.enable_chronicle(self.conn, "parts")
         sqlite_chronicle.enable_chronicle(self.conn, "usage")
         self.conn.commit()
-        self.conn.executescript(VIEWS_SQL)
         self.conn.execute("""
         CREATE VIEW IF NOT EXISTS v_parts_with_time AS
         SELECT t.id, t.designation, t.name,
@@ -216,6 +218,73 @@ class SQLiteRepository(InventoryRepository):
         except sqlite3.Error:
             self.conn.rollback(); raise
 
+    def _usage_key_has_source(self) -> bool:
+        for row in self.conn.execute("PRAGMA index_list(usage)"):
+            if row[2]:  # unique
+                cols = [r[2] for r in self.conn.execute(f"PRAGMA index_info({row[1]})")]
+                if "source_file" in cols:
+                    return True
+        return False
+
+    def _migrate_usage_key(self) -> None:
+        """usage: ключ (source_file, part_designation, part_name, section).
+        Состав разных файлов с одинаковым обозначением больше не затирает друг друга."""
+        try:
+            cur = self.conn.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            has_chron = bool(cur.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_chronicle_usage'").fetchone())
+            chron = []
+            if has_chron:
+                chron = cur.execute(
+                    "SELECT id,__added_ms,__updated_ms,__version,__deleted FROM _chronicle_usage").fetchall()
+                sqlite_chronicle.disable_chronicle(self.conn, "usage")
+            for idx in ("idx_usage_part", "idx_usage_partname", "idx_usage_parent",
+                        "idx_usage_section", "idx_usage_source"):
+                cur.execute(f"DROP INDEX IF EXISTS {idx}")
+            cur.execute("ALTER TABLE usage RENAME TO usage_old")
+            cur.execute("""CREATE TABLE usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                parent_designation TEXT NOT NULL,
+                part_designation TEXT NOT NULL DEFAULT '',
+                part_name TEXT NOT NULL DEFAULT '',
+                quantity_raw TEXT NOT NULL DEFAULT '',
+                quantity_value REAL,
+                quantity_unit TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                section TEXT NOT NULL DEFAULT '',
+                source_file TEXT NOT NULL DEFAULT '',
+                UNIQUE(source_file, part_designation, part_name, section))""")
+            cur.execute("""INSERT OR IGNORE INTO usage
+                (id,parent_designation,part_designation,part_name,quantity_raw,
+                 quantity_value,quantity_unit,note,section,source_file)
+                SELECT id,parent_designation,part_designation,part_name,quantity_raw,
+                       quantity_value,quantity_unit,note,section,COALESCE(source_file,'')
+                FROM usage_old""")
+            cur.execute("DROP TABLE usage_old")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_usage_part     ON usage(part_designation)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_usage_partname ON usage(part_name)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_usage_parent   ON usage(parent_designation)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_usage_section  ON usage(section)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_usage_source   ON usage(source_file)")
+            self.conn.commit()
+            if has_chron:
+                sqlite_chronicle.enable_chronicle(self.conn, "usage")
+                cur.execute("BEGIN")
+                cur.executemany(
+                    "UPDATE _chronicle_usage SET __added_ms=?,__updated_ms=?,__version=?,__deleted=? WHERE id=?",
+                    [(a, u, v, d, i) for (i, a, u, v, d) in chron])
+                self.conn.commit()
+            log.info("Миграция usage: ключ состава теперь по файлу")
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def get_duplicate_designations(self):
+        return self.conn.execute(
+            """SELECT parent_designation, COUNT(*) AS c, GROUP_CONCAT(path, '  |  ') AS paths
+               FROM specs GROUP BY parent_designation HAVING c > 1 ORDER BY c DESC""").fetchall()
+    
     def save_specification(self, spec: Specification, mode: str = "folder", mtime=None) -> int:
         """Атомарная запись ОДНОЙ спецификации целиком: позиции, документы,
         журнал синхронизации и состояние файла — одна транзакция."""
@@ -230,15 +299,15 @@ class SQLiteRepository(InventoryRepository):
                 cur.execute(
                     """INSERT INTO usage (parent_designation,part_designation,part_name,quantity_raw,
                        quantity_value,quantity_unit,note,section,source_file) VALUES (?,?,?,?,?,?,?,?,?)
-                       ON CONFLICT(parent_designation,part_designation,part_name,section)
+                       ON CONFLICT(source_file, part_designation, part_name, section)
                        DO UPDATE SET quantity_raw=excluded.quantity_raw, quantity_value=excluded.quantity_value,
                                      quantity_unit=excluded.quantity_unit, note=excluded.note,
                                      source_file=excluded.source_file""",
                     (spec.parent_designation, d, n, raw, v, u, note, sec, spec.source_file))
                 new_keys.add((d, n, sec)); saved += 1
                 if warn: log.warning("%s: %s / %s [%s] — %s", spec.parent_designation, d, n, sec, warn)
-            cur.execute("SELECT id,part_designation,part_name,section FROM usage WHERE parent_designation=?",
-                        (spec.parent_designation,))
+            cur.execute("SELECT id,part_designation,part_name,section FROM usage WHERE source_file=?",
+                        (spec.source_file,))
             for rid, d, n, sec in cur.fetchall():
                 if (d, n, sec) not in new_keys:
                     cur.execute("DELETE FROM usage WHERE id=?", (rid,))
@@ -261,7 +330,7 @@ class SQLiteRepository(InventoryRepository):
         except Exception:
             self.conn.rollback()
             raise
-        
+
     def log_sync(self, source_file, mode, rows, status) -> None:
         try:
             self.conn.execute(
