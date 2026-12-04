@@ -182,7 +182,10 @@ class MainWindow(tk.Tk):
         self.btn_active = ttk.Button(bar, text="Активная спецификация", command=lambda: self._run_sync("active"))
         self.btn_rebuild = ttk.Button(bar, text="Пересоздать БД", command=self._rebuild)
         self.btn_settings = ttk.Button(bar, text="Настройки", command=self._open_settings)
-        for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild, self.btn_settings):
+        self.btn_show_sync = ttk.Button(bar, text="Показать синхронизацию",
+                                        command=self._show_sync_dialog, state="disabled")
+        for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild,
+                  self.btn_settings, self.btn_show_sync):
             b.pack(side="left", padx=3)
         ttk.Button(bar, text="Папка БД", command=self._open_db_folder).pack(side="right")
         ttk.Button(bar, text="Справка", command=self._show_help).pack(side="right", padx=3)
@@ -403,6 +406,12 @@ class MainWindow(tk.Tk):
         state = "disabled" if busy else "normal"
         for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild, self.btn_settings):
             b.configure(state=state)
+        self.btn_show_sync.configure(state="normal" if busy else "disabled")
+
+    def _show_sync_dialog(self):
+        dlg = getattr(self, "_sync_dlg", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.deiconify(); dlg.lift(); dlg.focus_force()
 
     def _run_sync(self, kind):
         if self._busy: return
@@ -416,6 +425,7 @@ class MainWindow(tk.Tk):
         cancel_event = threading.Event()
         self._cancel_event = cancel_event
         dlg = SyncDialog(self, titles[kind], cancel_event)
+        self._sync_dlg = dlg
         worker = Worker(self)
         updater = Updater(self.repo, log_cb=worker.log, logger=self.logger,
                           cancel_event=cancel_event, bar_cb=worker.bar)
@@ -426,8 +436,15 @@ class MainWindow(tk.Tk):
         else:
             task = lambda cb: updater.update_folder(folder, cb, force=True)
         self._set_busy(True)
+        self.status.configure(text="Синхронизация выполняется… вернуть окно: «Показать синхронизацию»")
         def on_finish(ok, msg):
-            dlg.finish(ok, msg); self._set_busy(False); self._refresh_status()
+            try:
+                dlg.finish(ok, msg)
+            except Exception:
+                pass
+            finally:
+                self._set_busy(False)
+                self._refresh_status()
         worker.run(task=task, on_finish=on_finish, window=dlg)
 
     def _rebuild(self):
@@ -457,7 +474,7 @@ class MainWindow(tk.Tk):
             self.after(200, self._wait_and_close)
         else:
             self.destroy()
-            
+
     def _open_settings(self):
         dlg = getattr(self, "_settings_dlg", None)
         if dlg is not None and dlg.winfo_exists():

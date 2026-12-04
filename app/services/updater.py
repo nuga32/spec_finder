@@ -36,16 +36,19 @@ class Updater:
                 pass
             return 0, []
 
-    def _walk_queue(self, initial, reader, mode, force):
-        queue = list(initial)
+    def _walk_queue(self, initial, reader, mode, force, top_total=None):
+        """Очередь: вложенные обходятся всегда, но в прогресс не计入 (top_total)."""
+        queue = [(p, True) for p in initial]
         seen = set()
-        done = 0; rows_total = 0; files_ok = 0; skipped = 0
+        done = 0; nested = 0; rows_total = 0; files_ok = 0; skipped = 0
         cancelled = False
+        if top_total is not None:
+            self.bar(0, top_total)
         while queue:
             if self._cancelled():
                 cancelled = True
                 break
-            path = queue.pop(0)
+            path, is_top = queue.pop(0)
             key = os.path.normcase(os.path.abspath(path))
             if key in seen:
                 continue
@@ -63,10 +66,14 @@ class Updater:
                     files_ok += 1
             for ch in children:
                 if os.path.normcase(os.path.abspath(ch)) not in seen:
-                    queue.append(ch)
-            done += 1
-            self.bar(done, done + len(queue))
-        return done, files_ok, skipped, rows_total, cancelled
+                    queue.append((ch, False))
+            if is_top:
+                done += 1
+                if top_total is not None:
+                    self.bar(done, top_total)
+            else:
+                nested += 1
+        return done, files_ok, skipped, rows_total, nested, cancelled
 
     def update_active(self, progress_cb) -> str:
         reader = KompasReader(progress_cb=self.log)
@@ -78,7 +85,8 @@ class Updater:
             self.repo.upsert_spec(spec.source_file, spec.parent_designation,
                                   os.path.getmtime(spec.source_file), n, "ok")
             self.log(f"✅ [активная] {spec.parent_designation}: {n} позиций")
-            done, ok, skipped, rows, cancelled = self._walk_queue(
+            self.bar(1, 1)
+            done, ok, skipped, rows, nested, cancelled = self._walk_queue(
                 spec.nested_files, reader, "active", force=True)
             suffix = " (отменено)" if cancelled else ""
             return f"Обновлено: {spec.parent_designation}. Всего позиций: {n + rows}{suffix}"
@@ -100,13 +108,14 @@ class Updater:
                 for f in fns:
                     if f.lower().endswith(".spw"):
                         files.append(os.path.join(dp, f))
-            self.log(f"Найдено .spw в папке: {len(files)}")
-            self.bar(0, len(files))
-            done, ok, skipped, rows, cancelled = self._walk_queue(files, reader, "folder", force)
+            total = len(files)
+            self.log(f"Найдено .spw в папке: {total}")
+            done, ok, skipped, rows, nested, cancelled = self._walk_queue(
+                files, reader, "folder", force, top_total=total)
             if cancelled:
-                return (f"Отменено пользователем: проверено {done}, "
-                        f"пропущено без изменений {skipped}, позиций {rows}")
-            return (f"Обработано файлов: {ok}, пропущено без изменений: {skipped}, "
-                    f"всего проверено: {done}, позиций: {rows}")
+                return (f"Отменено пользователем: файлов папки проверено {done} из {total}, "
+                        f"вложенных {nested}, пропущено без изменений {skipped}, позиций {rows}")
+            return (f"Файлов папки: {done} (без изменений: {skipped}), "
+                    f"вложенных проверено: {nested}, записано файлов: {ok}, позиций: {rows}")
         finally:
             reader.disconnect()
