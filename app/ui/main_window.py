@@ -13,6 +13,50 @@ from app.services.updater import Updater
 from app.ui.worker import Worker
 from app.ui.settings import load_settings, save_settings
 
+HELP_TEXT = """SpecFinder — поиск деталей по спецификациям КОМПАС
+
+НАЧАЛО РАБОТЫ
+1. В «Настройках» укажите папку со спецификациями и путь к Total Commander.
+2. Первый раз — «Полная синхронизация»: программа прочитает все .spw через
+   КОМПАС. Файлы КОМПАС при этом не изменяются.
+3. В дальнейшем — «Сверить папку»: перечитываются только изменённые файлы.
+
+ПОИСК
+Введите обозначение или наименование (можно регулярное выражение), при
+необходимости уточните флаги и нажмите «Найти» или Enter. По стрелке поля
+поиска доступна история последних 5 запросов. Клик по найденной позиции
+заполняет вкладки внизу.
+
+ВКЛАДКИ
+• Где используется — в каких сборках встречается позиция.
+  Двойной клик — папка спецификации в Total Commander.
+• Иерархия до заказа — цепочка от позиции до заказа.
+  Двойной клик — папка спецификации этого уровня в Total Commander.
+• Чертежи / схемы — прикреплённые .cdw. Двойной клик открывает чертёж.
+
+КНОПКИ ПАНЕЛИ
+• Сверить папку — обновить только изменённые .spw.
+• Полная синхронизация — перечитать все .spw заново.
+• Активная спецификация — внести открытую сейчас в КОМПАС спецификацию.
+• Пересоздать БД — очистить и пересоздать базу (с подтверждением).
+• Настройки — папка по умолчанию и путь к Total Commander.
+• Папка БД — открыть папку базы, логов и настроек.
+
+ДАННЫЕ
+База:      %LOCALAPPDATA%\\SpecFinder\\specfinder.db
+Логи:      %LOCALAPPDATA%\\SpecFinder\\specfinder.log
+Настройки: %LOCALAPPDATA%\\SpecFinder\\settings.json
+Готовые запросы для DB-клиента — в файле queries.sql.
+
+ОСОБЕННОСТИ
+• Единицы измерения берутся из колонки «Примечание».
+• Повторы позиций в одном разделе суммируются.
+• Отмена во время синхронизации безопасна: «Сверить папку» продолжит
+  с необработанных файлов.
+• Поиск работает и во время синхронизации (по последнему сохранённому
+  состоянию базы).
+"""
+
 
 class SyncDialog(tk.Toplevel):
     def __init__(self, master, title, cancel_event):
@@ -60,6 +104,32 @@ class SyncDialog(tk.Toplevel):
         self.deiconify()
 
 
+class ToolTip:
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self.tip = None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+
+    def _show(self, _):
+        if self.tip:
+            return
+        x = self.widget.winfo_rootx() + 12
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=self.text, justify="left", background="#ffffe0",
+                 foreground="#000000", relief="solid", borderwidth=1,
+                 padx=6, pady=4, wraplength=360).pack()
+
+    def _hide(self, _):
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
 class MainWindow(tk.Tk):
 
     _SCOPE = {"Обозначение + наименование": "both",
@@ -85,6 +155,7 @@ class MainWindow(tk.Tk):
         for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild, self.btn_settings):
             b.pack(side="left", padx=3)
         ttk.Button(bar, text="Папка БД", command=self._open_db_folder).pack(side="right")
+        ttk.Button(bar, text="Справка", command=self._show_help).pack(side="right", padx=3)
 
         sf = ttk.Frame(self); sf.pack(fill="x", padx=8, pady=(4, 0))
         ttk.Label(sf, text="Поиск:").pack(side="left")
@@ -148,8 +219,35 @@ class MainWindow(tk.Tk):
 
         self.status = ttk.Label(self, text="", anchor="w"); self.status.pack(fill="x", padx=8, pady=4)
 
+        self.bind("<F1>", lambda ev: self._show_help())
+        ToolTip(self.btn_check, "Перечитать только изменённые .spw в папке (сравнение по дате изменения файла). Не менявшиеся файлы пропускаются.")
+        ToolTip(self.btn_full, "Перечитать все .spw в папке заново, независимо от даты изменения. Нужно после «Пересоздать БД».")
+        ToolTip(self.btn_active, "Внести в базу спецификацию, открытую сейчас в КОМПАС (файл должен быть сохранён на диск). Вложенные спецификации читаются автоматически.")
+        ToolTip(self.btn_rebuild, "Удалить все данные и пересоздать пустую базу. После этого нужна полная синхронизация.")
+        ToolTip(self.btn_settings, "Папка по умолчанию для синхронизации и путь к Total Commander.")
+        ToolTip(self.search_box, "Обозначение, наименование или регулярное выражение. Стрелка — история последних 5 запросов. Enter — поиск.")
+        ToolTip(self.scope_var and cb, "Где искать: в обозначении, в наименовании или в обоих полях.")
+        ToolTip(self.word_cb, "Искать только целые слова: запрос «6» не найдёт «6463» или «6-1/8».")
+        ToolTip(self.parts, "Результат поиска. Клик по строке заполняет вкладки «Где используется» и «Иерархия до заказа».")
+        ToolTip(self.used, "Вхождения выбранной позиции в сборки. Двойной клик — папка спецификации в Total Commander; клик — загрузка вкладки «Чертежи».")
+        ToolTip(self.hier, "Цепочка от позиции до заказа. Двойной клик — папка спецификации этого уровня в Total Commander.")
+        ToolTip(self.docs, "Документы (.cdw/.spw), прикреплённые к выбранной спецификации. Двойной клик — открыть документ.")
+
     def _on_regex_toggle(self):
         self.word_cb.configure(state="disabled" if self.regex_var.get() else "normal")
+
+    def _show_help(self):
+        dlg = tk.Toplevel(self)
+        dlg.title("SpecFinder — справка")
+        dlg.geometry("780x560")
+        txt = tk.Text(dlg, wrap="word", font=("Segoe UI", 10), padx=10, pady=10)
+        sb = ttk.Scrollbar(dlg, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.insert("1.0", HELP_TEXT)
+        txt.configure(state="disabled")
+        txt.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        ttk.Button(dlg, text="Закрыть", command=dlg.destroy).pack(pady=6)
 
     def _refresh_status(self):
         s = self.ro_repo.get_stats()
