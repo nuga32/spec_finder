@@ -74,62 +74,55 @@ class MainWindow(tk.Tk):
         self.btn_active = ttk.Button(bar, text="Активная спецификация", command=lambda: self._run_sync("active"))
         self.btn_rebuild = ttk.Button(bar, text="Пересоздать БД", command=self._rebuild)
         self.btn_settings = ttk.Button(bar, text="Настройки", command=self._open_settings)
-        ttk.Button(bar, text="Папка БД", command=self._open_db_folder).pack(side="right")
         for b in (self.btn_check, self.btn_full, self.btn_active, self.btn_rebuild, self.btn_settings):
             b.pack(side="left", padx=3)
+        ttk.Button(bar, text="Папка БД", command=self._open_db_folder).pack(side="right")
+
         sf = ttk.Frame(self); sf.pack(fill="x", padx=8, pady=4)
         ttk.Label(sf, text="Поиск:").pack(side="left")
         self.search_var = tk.StringVar()
         e = ttk.Entry(sf, textvariable=self.search_var)
-        e.pack(side="left", fill="x", expand=True, padx=6); e.bind("<Return>", lambda ev: self._search())
+        e.pack(side="left", fill="x", expand=True, padx=6)
+        e.bind("<Return>", lambda ev: self._search())
         ttk.Button(sf, text="Найти", command=self._search).pack(side="left")
+        self.case_var = tk.BooleanVar(value=False)
+        self.word_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(sf, text="Регистр", variable=self.case_var).pack(side="left", padx=6)
+        ttk.Checkbutton(sf, text="Слово целиком", variable=self.word_var).pack(side="left", padx=6)
+
         pan = ttk.PanedWindow(self, orient="vertical"); pan.pack(fill="both", expand=True, padx=8, pady=4)
+
         top = ttk.Frame(pan); pan.add(top, weight=1)
-        self.parts = ttk.Treeview(top, columns=("des", "name", "cnt"), show="headings", selectmode="browse")
-        for c, t, w in (("des", "Обозначение", 260), ("name", "Наименование", 480), ("cnt", "Использований", 100)):
-            self.parts.heading(c, text=t); self.parts.column(c, width=w, anchor="w")
-        ps = ttk.Scrollbar(top, orient="vertical", command=self.parts.yview)
-        self.parts.configure(yscrollcommand=ps.set)
-        self.parts.pack(side="left", fill="both", expand=True); ps.pack(side="right", fill="y")
+        self.parts = self._make_tree(top, (
+            ("des", "Обозначение", 260), ("name", "Наименование", 480), ("cnt", "Использований", 100)))
         self.parts.bind("<<TreeviewSelect>>", self._on_part_select)
+
         bot = ttk.Frame(pan); pan.add(bot, weight=2)
         nb = ttk.Notebook(bot); nb.pack(fill="both", expand=True)
+
         tab_used = ttk.Frame(nb); nb.add(tab_used, text="Где используется")
-        self.used = ttk.Treeview(tab_used, columns=("parent", "section", "qty", "unit", "note", "file"),
-                                 show="headings", selectmode="browse")
-        for c, t, w in (("parent", "Родитель", 220), ("section", "Раздел", 140), ("qty", "Кол-во", 70),
-                        ("unit", "Ед.", 60), ("note", "Примечание", 140), ("file", "Файл спецификации", 420)):
-            self.used.heading(c, text=t); self.used.column(c, width=w, anchor="w")
-        us = ttk.Scrollbar(tab_used, orient="vertical", command=self.used.yview)
-        self.used.configure(yscrollcommand=us.set)
-        self.used.pack(side="left", fill="both", expand=True); us.pack(side="right", fill="y")
+        self.used = self._make_tree(tab_used, (
+            ("parent", "Родитель", 220), ("section", "Раздел", 140), ("qty", "Кол-во", 70),
+            ("unit", "Ед.", 60), ("note", "Примечание", 140), ("file", "Файл спецификации", 420)))
         self.used.bind("<Double-1>", self._on_used_double)
         self.used.bind("<<TreeviewSelect>>", self._on_used_select)
+
         tab_hier = ttk.Frame(nb); nb.add(tab_hier, text="Иерархия до заказа")
-        self.hier = ttk.Treeview(tab_hier,
-            columns=("order", "path", "parent", "sec", "qty", "lvl", "file"),
-            show="headings", selectmode="browse")
-        for c, t, w in (("order", "Заказ", 220),
-                        ("path", "Иерархия (заказ → … → родитель)", 420),
-                        ("parent", "Родитель", 200), ("sec", "Раздел", 120),
-                        ("qty", "Кол-во", 70), ("lvl", "Уровень", 70),
-                        ("file", "Файл родителя", 380)):
-            self.hier.heading(c, text=t); self.hier.column(c, width=w, anchor="w")
-        hs = ttk.Scrollbar(tab_hier, orient="vertical", command=self.hier.yview)
-        self.hier.configure(yscrollcommand=hs.set)
-        self.hier.pack(side="left", fill="both", expand=True); hs.pack(side="right", fill="y")
+        self.hier = self._make_tree(tab_hier, (
+            ("order", "Заказ", 220), ("path", "Иерархия (заказ → … → родитель)", 420),
+            ("parent", "Родитель", 200), ("sec", "Раздел", 120),
+            ("qty", "Кол-во", 70), ("lvl", "Уровень", 70), ("file", "Файл родителя", 380)))
         self.hier.bind("<Double-1>", self._on_hier_double)
+
         tab_docs = ttk.Frame(nb); nb.add(tab_docs, text="Чертежи / схемы (.cdw)")
-        self.docs = ttk.Treeview(tab_docs, columns=("path", "type"), show="headings", selectmode="browse")
-        self.docs.heading("path", text="Файл"); self.docs.column("path", width=860, anchor="w")
-        self.docs.heading("type", text="Тип"); self.docs.column("type", width=70, anchor="w")
-        ds = ttk.Scrollbar(tab_docs, orient="vertical", command=self.docs.yview)
-        self.docs.configure(yscrollcommand=ds.set)
-        self.docs.pack(side="left", fill="both", expand=True); ds.pack(side="right", fill="y")
+        self.docs = self._make_tree(tab_docs, (
+            ("path", "Файл", 860), ("type", "Тип", 70)))
         self.docs.bind("<Double-1>", self._on_doc_double)
+
         dbtn = ttk.Frame(self); dbtn.pack(fill="x", padx=8, pady=2)
         ttk.Button(dbtn, text="Открыть чертёж", command=self._open_selected_doc).pack(side="left")
         ttk.Button(dbtn, text="Папка в Total Commander", command=self._open_selected_folder).pack(side="left", padx=6)
+
         self.status = ttk.Label(self, text="", anchor="w"); self.status.pack(fill="x", padx=8, pady=4)
 
     def _refresh_status(self):
@@ -139,7 +132,9 @@ class MainWindow(tk.Tk):
     def _search(self):
         if self._busy: return
         for i in self.parts.get_children(): self.parts.delete(i)
-        for d, n, cnt in self.repo.search_parts(self.search_var.get(), self.settings.get("search_limit", 300)):
+        for d, n, cnt in self.repo.search_parts(self.search_var.get(),
+                                                self.settings.get("search_limit", 300),
+                                                self.case_var.get(), self.word_var.get()):
             self.parts.insert("", "end", values=(d, n, cnt))
         self.used.delete(*self.used.get_children())
         self.docs.delete(*self.docs.get_children())
@@ -217,6 +212,22 @@ class MainWindow(tk.Tk):
         except Exception as e:
             messagebox.showerror("SpecFinder", f"Не удалось открыть папку:\n{e}", parent=self)
 
+    def _make_tree(self, parent, columns):
+        tree = ttk.Treeview(parent, columns=[c for c, _, _ in columns],
+                            show="headings", selectmode="browse")
+        for c, t, w in columns:
+            tree.heading(c, text=t)
+            tree.column(c, width=w, anchor="w", stretch=False)
+        vsb = ttk.Scrollbar(parent, orient="vertical", command=tree.yview)
+        hsb = ttk.Scrollbar(parent, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        parent.grid_rowconfigure(0, weight=1)
+        parent.grid_columnconfigure(0, weight=1)
+        return tree
+    
     def _set_busy(self, busy):
         self._busy = busy
         state = "disabled" if busy else "normal"

@@ -2,6 +2,7 @@
 """SQLite-репозиторий: схема v3, миграция, дифф-синк с суммированием, единицы из примечания."""
 import os
 import logging
+import re
 import sqlite3
 import sqlite_chronicle
 from datetime import datetime, timezone
@@ -119,6 +120,17 @@ WHERE depth >= 10
          AND INSTR(' → ' || path || ' → ', ' → ' || u2.parent_designation || ' → ') = 0);
 """
 
+def _pysearch(text, q, mode):
+    if text is None or q is None or q == "":
+        return 0
+    case_sensitive = bool(mode & 1)
+    whole_word = bool(mode & 2)
+    t = text if case_sensitive else text.lower()
+    qq = q if case_sensitive else q.lower()
+    if whole_word:
+        return 1 if re.search(r"(?<!\w)" + re.escape(qq) + r"(?!\w)", t) else 0
+    return 1 if qq in t else 0
+
 class SQLiteRepository(InventoryRepository):
     def __init__(self, db_path: str):
         self.db_path = db_path
@@ -126,6 +138,7 @@ class SQLiteRepository(InventoryRepository):
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.create_function("PYLOWER", 1, lambda s: (s or "").lower())
+        self.conn.create_function("PYSEARCH", 3, _pysearch)
 
     def init_schema(self) -> None:
         for v in ("v_where_used", "v_spec_content", "v_stats", "v_parts_with_time",
@@ -256,20 +269,19 @@ class SQLiteRepository(InventoryRepository):
         self.conn.commit()
         self.init_schema()
 
-    def search_parts(self, q, limit=300):
-        q = (q or "").strip().lower()
+    def search_parts(self, q, limit=300, case_sensitive=False, whole_word=False):
+        q = (q or "").strip()
         if not q:
             return []
-        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        mode = (1 if case_sensitive else 0) | (2 if whole_word else 0)
         return self.conn.execute(
             """SELECT p.designation, p.name,
                       (SELECT COUNT(*) FROM usage u
                        WHERE u.part_designation=p.designation AND u.part_name=p.name) AS cnt
                FROM parts p
-               WHERE PYLOWER(p.designation) LIKE ? ESCAPE '\\'
-                  OR PYLOWER(p.name) LIKE ? ESCAPE '\\'
+               WHERE PYSEARCH(p.designation, ?, ?) OR PYSEARCH(p.name, ?, ?)
                ORDER BY p.designation, p.name LIMIT ?""",
-            (like, like, limit)).fetchall()
+            (q, mode, q, mode, limit)).fetchall()
 
     def get_where_used(self, designation, name):
         return self.conn.execute(
